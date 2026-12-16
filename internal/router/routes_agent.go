@@ -305,6 +305,7 @@ func RegisterIMRoutes(r *gin.Engine, imHandler *handler.IMHandler) {
 	{
 		im.GET("/callback/:channel_id", imHandler.IMCallback)
 		im.POST("/callback/:channel_id", imHandler.IMCallback)
+		im.POST("/archive-intent/:channel_id", imHandler.IMArchiveIntent)
 	}
 }
 

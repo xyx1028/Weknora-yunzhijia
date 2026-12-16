@@ -308,6 +308,7 @@ type Service struct {
 	messageService interfaces.MessageService
 	tenantService  interfaces.TenantService
 	agentService   interfaces.CustomAgentService
+	modelService   interfaces.ModelService
 
 	// knowledgeService is used for saving IM file messages to knowledge bases.
 	knowledgeService interfaces.KnowledgeService
@@ -866,6 +867,7 @@ func NewService(
 	messageService interfaces.MessageService,
 	tenantService interfaces.TenantService,
 	agentService interfaces.CustomAgentService,
+	modelService interfaces.ModelService,
 	knowledgeService interfaces.KnowledgeService,
 	kbService interfaces.KnowledgeBaseService,
 	streamManager interfaces.StreamManager,
@@ -896,6 +898,7 @@ func NewService(
 		messageService:   messageService,
 		tenantService:    tenantService,
 		agentService:     agentService,
+		modelService:     modelService,
 		knowledgeService: knowledgeService,
 		kbService:        kbService,
 		streamManager:    streamManager,
