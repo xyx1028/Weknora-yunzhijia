@@ -68,6 +68,8 @@ func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 		Locale          string     `json:"locale"`
 		SessionMode     string     `json:"session_mode"`
 		KnowledgeBaseID string     `json:"knowledge_base_id"`
+		ArchiveEnabled  *bool      `json:"archive_enabled"`
+		ArchiveGroupID  *string    `json:"archive_group_id"`
 		Credentials     types.JSON `json:"credentials"`
 		Enabled         *bool      `json:"enabled"`
 	}
@@ -129,6 +131,11 @@ func (h *IMHandler) CreateIMChannel(c *gin.Context) {
 	}
 	if channel.Credentials == nil {
 		channel.Credentials = types.JSON("{}")
+	}
+
+	if err := h.imService.SetChannelArchive(c.Request.Context(), channel, req.ArchiveEnabled, req.ArchiveGroupID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 
 	if err := h.imService.CreateChannel(channel); err != nil {
@@ -228,6 +235,8 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 		Locale          *string    `json:"locale"`
 		SessionMode     *string    `json:"session_mode"`
 		KnowledgeBaseID *string    `json:"knowledge_base_id"`
+		ArchiveEnabled  *bool      `json:"archive_enabled"`
+		ArchiveGroupID  *string    `json:"archive_group_id"`
 		Credentials     types.JSON `json:"credentials"`
 		Enabled         *bool      `json:"enabled"`
 		AgentID         *string    `json:"agent_id"`
@@ -279,6 +288,11 @@ func (h *IMHandler) UpdateIMChannel(c *gin.Context) {
 				return
 			}
 		}
+	}
+
+	if err := h.imService.SetChannelArchive(c.Request.Context(), channel, req.ArchiveEnabled, req.ArchiveGroupID); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
 	}
 
 	if err := h.imService.UpdateChannel(channel); err != nil {

@@ -358,9 +358,43 @@ export interface IMChannel {
   locale?: '' | 'zh-CN' | 'zh-TW' | 'en-US' | 'ko-KR' | 'ja-JP' | 'ru-RU';
   session_mode?: 'user' | 'thread';
   knowledge_base_id?: string;
+  archive_enabled?: boolean;
+  archive_group_id?: string | null;
   credentials: Record<string, any>;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface IMArchiveGroup {
+  id: string;
+  platform: 'yunzhijia';
+  name: string;
+  group_id: string;
+}
+
+const imArchiveGroupPath = '/api/v1/im-archive-groups';
+
+export function listIMArchiveGroups() {
+  return get<{ data: IMArchiveGroup[] }>(imArchiveGroupPath);
+}
+
+export type IMArchiveGroupChoice = Pick<IMArchiveGroup, 'name' | 'group_id'>;
+
+export function discoverIMArchiveGroups(keyword: string, page: number, pageSize: number) {
+  const params = new URLSearchParams({ keyword, page: String(page), page_size: String(pageSize) });
+  return get<{ data: { groups: IMArchiveGroupChoice[]; more: boolean } }>(`${imArchiveGroupPath}/discover?${params}`);
+}
+
+export function createIMArchiveGroup(data: Pick<IMArchiveGroup, 'name' | 'group_id'>) {
+  return post<{ data: IMArchiveGroup }>(imArchiveGroupPath, data);
+}
+
+export function renameIMArchiveGroup(id: string, name: string) {
+  return put<{ data: IMArchiveGroup }>(`${imArchiveGroupPath}/${encodeURIComponent(id)}`, { name });
+}
+
+export function deleteIMArchiveGroup(id: string) {
+  return del<{ success: boolean }>(`${imArchiveGroupPath}/${encodeURIComponent(id)}`);
 }
 
 export function listIMChannels(agentId: string) {

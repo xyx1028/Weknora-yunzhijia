@@ -83,6 +83,8 @@ func newLifecycleTestDB(t *testing.T) *gorm.DB {
 		output_mode TEXT NOT NULL DEFAULT 'stream',
 		locale TEXT NOT NULL DEFAULT '',
 		knowledge_base_id TEXT DEFAULT '',
+		archive_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+		archive_group_id TEXT,
 		bot_identity TEXT NOT NULL DEFAULT '',
 		session_mode TEXT NOT NULL DEFAULT 'user',
 		credentials TEXT NOT NULL DEFAULT '{}',

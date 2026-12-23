@@ -63,3 +63,9 @@ miniprogram/project.private.config.json
 
 # Locally built BrowserSkill runtime and extension bundles
 /artifacts/browserskill/
+
+# Local Yunzhijia archive configuration, state and compatibility link
+/data/yunzhijia_archive/
+/scripts/yunzhijia_archive/archive-tool.json
+/scripts/yunzhijia_archive/schedule.json
+/scripts/yunzhijia_archive/*.sqlite3*

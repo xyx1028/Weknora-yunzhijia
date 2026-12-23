@@ -198,6 +198,10 @@
           <TenantMembers />
         </div>
 
+        <div v-if="currentSection === 'im-archive-groups'" class="section">
+          <IMArchiveGroupsSettings />
+        </div>
+
         <!-- 发布集成 -->
         <div v-if="isIntegrationSection(currentSection)" class="section">
           <IntegrationSettingsSection :tab="integrationTabFromSection(currentSection)" />
@@ -246,6 +250,7 @@ import RuntimeQueues from '@/views/system/RuntimeQueues.vue'
 import PlatformAPIKeys from '@/views/system/PlatformAPIKeys.vue'
 import SystemAuditLog from '@/views/system/SystemAuditLog.vue'
 import IntegrationSettingsSection from '@/views/integrations/IntegrationSettingsSection.vue'
+import IMArchiveGroupsSettings from './IMArchiveGroupsSettings.vue'
 import {
   INTEGRATION_PREVIEW_ITEMS,
   INTEGRATION_TAB_CAPABILITY,
@@ -397,6 +402,7 @@ const navItems = computed(() => {
     { key: 'credentialvault', icon: 'lock-on', label: t('credentialVault.title') },
     { key: 'tenant', icon: 'user-circle', label: t('settings.tenantInfo') },
     { key: 'members', icon: 'usergroup', label: t('tenantMember.title') },
+    { key: 'im-archive-groups', icon: 'usergroup', label: t('archiveGroups.title') },
     ...integrationItems,
   ]
   // currentTenantRole 为空表示「membership 还没加载」—— 比起渲染整套
@@ -434,7 +440,10 @@ const navGroups = computed<NavGroup[]>(() => {
     {
       key: 'integrations',
       label: t('integrations.title'),
-      items: pickItems(INTEGRATION_PREVIEW_ITEMS.map((item) => integrationSectionKey(item.key))),
+      items: pickItems([
+        ...INTEGRATION_PREVIEW_ITEMS.map((item) => integrationSectionKey(item.key)),
+        'im-archive-groups',
+      ]),
     },
     {
       key: 'data_extensions',

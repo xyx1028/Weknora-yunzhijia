@@ -1641,8 +1641,17 @@ func sameChannelRuntimeConfig(cached, fresh *IMChannel) bool {
 		cached.OutputMode == fresh.OutputMode &&
 		cached.Locale == fresh.Locale &&
 		cached.KnowledgeBaseID == fresh.KnowledgeBaseID &&
+		cached.ArchiveEnabled == fresh.ArchiveEnabled &&
+		equalArchiveGroupID(cached.ArchiveGroupID, fresh.ArchiveGroupID) &&
 		cached.SessionMode == fresh.SessionMode &&
 		equalChannelCredentials(cached.Credentials, fresh.Credentials)
+}
+
+func equalArchiveGroupID(left, right *string) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+	return *left == *right
 }
 
 func equalChannelCredentials(left, right types.JSON) bool {
@@ -1817,6 +1826,10 @@ func (s *Service) HandleMessage(ctx context.Context, msg *IncomingMessage, chann
 	}
 
 	// ── Slash-command dispatch ──
+	if receipt, handled := s.dispatchArchiveTool(sessionCtx, channel, msg, customAgent); handled {
+		return adapter.SendReply(ctx, msg, &ReplyMessage{Content: receipt, IsFinal: true})
+	}
+
 	// Commands are handled before the QA pipeline so they respond instantly.
 	if cmd, args, ok := s.cmdRegistry.Parse(msg.Content); ok {
 		return s.handleCommand(sessionCtx, cmd, args, msg, adapter, channel, channelSession, customAgent)

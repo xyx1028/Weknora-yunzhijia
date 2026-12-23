@@ -10,6 +10,7 @@ export type SettingsRoleKey = 'viewer' | 'contributor' | 'admin' | 'owner'
 export const SETTINGS_SECTION_MIN_ROLE: Record<string, SettingsRoleKey> = {
   general: 'viewer',
   ollama: 'admin',
+  'im-archive-groups': 'admin',
   weknoracloud: 'admin',
   models: 'viewer',
   websearch: 'admin',

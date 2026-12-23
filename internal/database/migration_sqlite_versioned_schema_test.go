@@ -89,7 +89,7 @@ var versionedSQLiteColumns = map[string][]string{
 	}, // 000028
 }
 
-const expectedSQLiteMigrationVersion = 53
+const expectedSQLiteMigrationVersion = 54
 
 func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	repoRoot := sqliteRepoRoot(t)
@@ -102,6 +102,10 @@ func TestSQLiteMigrationsCreateVersionedSchema(t *testing.T) {
 	version, dirty := sqliteMigrationState(t, db)
 	require.Equal(t, expectedSQLiteMigrationVersion, version)
 	require.False(t, dirty)
+
+	require.True(t, sqliteTableExists(t, db, "im_archive_groups"))
+	require.True(t, sqliteColumnExists(t, db, "im_channels", "archive_enabled"))
+	require.True(t, sqliteColumnExists(t, db, "im_channels", "archive_group_id"))
 
 	for _, table := range versionedSQLiteTables {
 		require.Truef(t, sqliteTableExists(t, db, table), "SQLite migrations must create table %s", table)

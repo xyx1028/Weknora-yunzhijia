@@ -25,6 +25,8 @@ type IMChannel struct {
 	Mode            string         `json:"mode"        gorm:"type:varchar(20);not null;default:'websocket'"`
 	OutputMode      string         `json:"output_mode"       gorm:"type:varchar(20);not null;default:'stream'"`
 	Locale          string         `json:"locale"            gorm:"type:varchar(16);not null;default:''"`
+	ArchiveEnabled  bool           `json:"archive_enabled" gorm:"not null"`
+	ArchiveGroupID  *string        `json:"archive_group_id" gorm:"type:varchar(36)"`
 	KnowledgeBaseID string         `json:"knowledge_base_id" gorm:"type:varchar(36);default:''"`
 	BotIdentity     string         `json:"bot_identity"      gorm:"type:varchar(255);not null;default:'';uniqueIndex:idx_im_channels_bot_identity,where:deleted_at IS NULL AND bot_identity != ''"`
 	SessionMode     string         `json:"session_mode"      gorm:"type:varchar(20);not null;default:'user'"`
@@ -51,6 +53,8 @@ type IMChannelSummary struct {
 	Mode                  string    `json:"mode"`
 	OutputMode            string    `json:"output_mode"`
 	Locale                string    `json:"locale"`
+	ArchiveEnabled        bool      `json:"archive_enabled"`
+	ArchiveGroupID        *string   `json:"archive_group_id"`
 	KnowledgeBaseID       string    `json:"knowledge_base_id"`
 	BotIdentity           string    `json:"bot_identity"`
 	SessionMode           string    `json:"session_mode"`
@@ -71,6 +75,8 @@ func SummarizeIMChannel(ch IMChannel) IMChannelSummary {
 		Mode:                  ch.Mode,
 		OutputMode:            ch.OutputMode,
 		Locale:                ch.Locale,
+		ArchiveEnabled:        ch.ArchiveEnabled,
+		ArchiveGroupID:        ch.ArchiveGroupID,
 		KnowledgeBaseID:       ch.KnowledgeBaseID,
 		BotIdentity:           ch.BotIdentity,
 		SessionMode:           ch.SessionMode,

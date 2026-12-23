@@ -242,6 +242,21 @@
             <p class="form-desc">{{ $t('agentEditor.im.fileKnowledgeBaseHint') }}</p>
           </div>
         </section>
+        <section v-if="formData.platform === 'yunzhijia'" class="setting-drawer__section im-drawer__section">
+          <h4 class="setting-drawer__section-title">{{ t('archiveGroups.archiveTitle') }}</h4>
+          <div class="form-item">
+            <label class="form-label">{{ t('archiveGroups.enable') }}</label>
+            <t-switch v-model="formData.archive_enabled" :aria-label="t('archiveGroups.enable')" size="small" />
+          </div>
+          <div v-if="formData.archive_enabled" class="form-item">
+            <label class="form-label">{{ t('archiveGroups.source') }}</label>
+            <t-select v-model="formData.archive_group_id" :loading="archiveGroupsLoading"
+              :placeholder="t('archiveGroups.sourcePlaceholder')" clearable filterable>
+              <t-option v-for="group in archiveGroups" :key="group.id" :value="group.id" :label="group.name" />
+            </t-select>
+            <p class="form-desc">{{ archiveGroupsLoadFailed ? t('archiveGroups.loadFailed') : t('archiveGroups.channelHint') }}</p>
+          </div>
+        </section>
       </div>
 
       <!-- Step 4: Credentials -->
@@ -594,8 +609,8 @@ import { copyWithToast } from '@/utils/clipboard';
 import { normalizeOptionalString } from '@/utils/optionalString';
 import {
   listIMChannels, createIMChannel, updateIMChannel, deleteIMChannel, toggleIMChannel,
-  getWeChatQRCode, pollWeChatQRCodeStatus, listAllIMChannels,
-  type IMChannelOverview, type CustomAgent,
+  getWeChatQRCode, pollWeChatQRCodeStatus, listAllIMChannels, listIMArchiveGroups,
+  type IMChannelOverview, type CustomAgent, type IMArchiveGroup,
 } from '@/api/agent';
 import { useChatResourcesStore } from '@/stores/chatResources';
 import type { IMChannel } from '@/api/agent';
@@ -706,12 +721,21 @@ const drawerTitle = computed(() => {
   return t('agentEditor.im.addChannel');
 });
 
+function validateArchiveFields(): boolean {
+  if (formData.value.platform !== 'yunzhijia' || !formData.value.archive_enabled) return true;
+  if (!formData.value.archive_group_id || !formData.value.knowledge_base_id) {
+    MessagePlugin.warning(t('archiveGroups.required'));
+    return false;
+  }
+  return true;
+}
+
 function validateWizardStep(step: number): boolean {
   if (step === 0 && !formData.value.target_agent_id) {
     MessagePlugin.warning(t('integrations.selectAgentHint'));
     return false;
   }
-  return true;
+  return step !== 2 || validateArchiveFields();
 }
 
 function prevWizardStep() {
@@ -729,6 +753,23 @@ async function handleDrawerConfirm() {
 
 // Knowledge base options for file-to-KB feature
 const knowledgeBases = ref<{ id: string; name: string }[]>([]);
+const archiveGroups = ref<IMArchiveGroup[]>([]);
+const archiveGroupsLoading = ref(false);
+const archiveGroupsLoadFailed = ref(false);
+
+async function loadArchiveGroups() {
+  archiveGroupsLoading.value = true;
+  archiveGroupsLoadFailed.value = false;
+  archiveGroups.value = [];
+  try {
+    archiveGroups.value = (await listIMArchiveGroups()).data;
+  } catch {
+    archiveGroupsLoadFailed.value = true;
+  } finally {
+    archiveGroupsLoading.value = false;
+  }
+}
+
 
 // WeChat QR code binding state
 const wechatQRContent = ref('');  // raw text to encode as QR code
@@ -750,6 +791,8 @@ const formData = ref({
   locale: '' as IMLocale,
   session_mode: 'user' as 'user' | 'thread',
   knowledge_base_id: '',
+  archive_enabled: false,
+  archive_group_id: '',
   credentials: defaultCredentials(),
 });
 
@@ -1006,6 +1049,8 @@ async function editChannel(channel: IMChannel | IMChannelOverview) {
     locale: fullChannel.locale || '',
     session_mode: fullChannel.session_mode || 'user',
     knowledge_base_id: fullChannel.knowledge_base_id || '',
+    archive_enabled: fullChannel.archive_enabled ?? false,
+    archive_group_id: fullChannel.archive_group_id || '',
     credentials: { ...fullChannel.credentials },
   };
   normalizeYunzhijiaCredentials();
@@ -1031,11 +1076,14 @@ function resetForm() {
     locale: '',
     session_mode: 'user',
     knowledge_base_id: '',
+    archive_enabled: false,
+    archive_group_id: '',
     credentials: defaultCredentials(),
   };
 }
 
 async function handleSave() {
+  if (!validateArchiveFields()) return;
   saving.value = true;
   try {
     // For WeChat, validate that credentials are bound
@@ -1047,6 +1095,10 @@ async function handleSave() {
       // normalize fills in the default allowed host suffix, so only the send URL
       // needs explicit validation here.
       normalizeYunzhijiaCredentials();
+      if (formData.value.archive_enabled && !String(formData.value.credentials.secret || '').trim()) {
+        MessagePlugin.warning(t('archiveGroups.signatureRequired'));
+        return;
+      }
       if (!String(formData.value.credentials.send_msg_url || '').trim()) {
         MessagePlugin.warning(t('agentEditor.im.yunzhijiaSendMsgUrlRequired'));
         return;
@@ -1061,6 +1113,10 @@ async function handleSave() {
         locale: formData.value.locale,
         session_mode: formData.value.session_mode,
         knowledge_base_id: normalizeOptionalString(formData.value.knowledge_base_id),
+        ...(formData.value.platform === 'yunzhijia' ? {
+          archive_enabled: formData.value.archive_enabled,
+          archive_group_id: formData.value.archive_enabled ? formData.value.archive_group_id : '',
+        } : {}),
         credentials: formData.value.credentials,
         enabled: editingEnabled.value,
         ...(formData.value.target_agent_id ? { agent_id: formData.value.target_agent_id } : {}),
@@ -1080,6 +1136,10 @@ async function handleSave() {
         locale: formData.value.locale,
         session_mode: formData.value.session_mode,
         knowledge_base_id: normalizeOptionalString(formData.value.knowledge_base_id),
+        ...(formData.value.platform === 'yunzhijia' ? {
+          archive_enabled: formData.value.archive_enabled,
+          archive_group_id: formData.value.archive_enabled ? formData.value.archive_group_id : '',
+        } : {}),
         credentials: formData.value.credentials,
       });
       MessagePlugin.success(t('common.createSuccess'));
@@ -1113,6 +1173,11 @@ async function handleDelete(id: string) {
     MessagePlugin.error(e?.message || t('common.operationFailed'));
   }
 }
+
+watch(
+  () => showCreateDialog.value && wizardStep.value === 2 && formData.value.platform === 'yunzhijia',
+  (open) => { if (open) void loadArchiveGroups(); },
+);
 
 onMounted(() => {
   loadChannels();

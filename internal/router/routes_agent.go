@@ -305,7 +305,6 @@ func RegisterIMRoutes(r *gin.Engine, imHandler *handler.IMHandler) {
 	{
 		im.GET("/callback/:channel_id", imHandler.IMCallback)
 		im.POST("/callback/:channel_id", imHandler.IMCallback)
-		im.POST("/archive-intent/:channel_id", imHandler.IMArchiveIntent)
 	}
 }
 
@@ -330,6 +329,18 @@ func RegisterIMChannelRoutes(r *gin.RouterGroup, imHandler *handler.IMHandler, g
 		channels.DELETE("/:id", g.Admin(), imHandler.DeleteIMChannel)
 		channels.POST("/:id/toggle", g.Admin(), imHandler.ToggleIMChannel)
 	}
+
+	archiveGroups := g.apiKeyGroup(r.Group("/im-archive-groups"), apiKeyManageChannels(apiKeyFullAccess()))
+	{
+		archiveGroups.GET("", g.Admin(), imHandler.ListIMArchiveGroups)
+		archiveGroups.POST("", g.Admin(), imHandler.CreateIMArchiveGroup)
+		archiveGroups.PUT("/:id", g.Admin(), imHandler.RenameIMArchiveGroup)
+		archiveGroups.DELETE("/:id", g.Admin(), imHandler.DeleteIMArchiveGroup)
+	}
+
+	// The discovery feed comes from the host CLI account. This route is available
+	// to interactive workspace admins; unregistered API key routes are denied.
+	r.GET("/im-archive-groups/discover", g.Admin(), imHandler.DiscoverIMArchiveGroups)
 
 	// WeChat QR code login (requires authentication) — Admin+: a successful
 	// scan binds a personal WeChat account to the tenant.
