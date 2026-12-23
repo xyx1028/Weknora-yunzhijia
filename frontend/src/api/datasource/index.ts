@@ -54,6 +54,25 @@ export interface SyncResultDetail {
   errors?: SyncItemError[]
   /** Per-item source-deletion samples (capped); shown in the sync-log drawer. */
   deleted_items?: SyncDeletedItem[]
+  /** Source-code Wiki run detail; only set by the gitlab_wiki connector. */
+  repo_wiki?: RepoWikiSyncDetail
+}
+
+/**
+ * One GitLab source-code Wiki round: which stage it reached, the commit it
+ * analysed, whether generation was full or incremental, and which pages were
+ * kept at their human-edited version or left for a retry.
+ */
+export interface RepoWikiSyncDetail {
+  stage?: 'connect' | 'fetch' | 'analyze' | 'validate' | 'publish' | 'done'
+  trigger?: string
+  commit?: string
+  mode?: 'full' | 'incremental' | 'none'
+  published_commit?: string
+  project?: string
+  ref?: string
+  conflicts?: string[]
+  pending?: string[]
 }
 
 export interface SyncLog {

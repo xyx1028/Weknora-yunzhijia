@@ -37,6 +37,10 @@ type DataSourceService struct {
 	tenantRepo        interfaces.TenantRepository
 	tagService        interfaces.KnowledgeTagService
 	audit             interfaces.AuditLogService
+	// repoWikiSync handles types.ConnectorTypeGitLabWiki, which publishes
+	// generated wiki pages instead of ingesting documents. Nil on deployments
+	// that did not wire the source-code Wiki pipeline.
+	repoWikiSync *RepoWikiSyncService
 }
 
 // NewDataSourceService creates a new data source service
@@ -51,6 +55,7 @@ func NewDataSourceService(
 	tenantRepo interfaces.TenantRepository,
 	tagService interfaces.KnowledgeTagService,
 	audit interfaces.AuditLogService,
+	repoWikiSync *RepoWikiSyncService,
 ) interfaces.DataSourceService {
 	return &DataSourceService{
 		dsRepo:            dsRepo,
@@ -63,6 +68,7 @@ func NewDataSourceService(
 		tenantRepo:        tenantRepo,
 		tagService:        tagService,
 		audit:             audit,
+		repoWikiSync:      repoWikiSync,
 	}
 }
 
@@ -749,13 +755,19 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		_ = s.dsRepo.UpdateSyncState(ctx, ds)
 		return err
 	}
+	// Source-code Wiki: this connector type analyses a repository and
+	// publishes wiki pages, so it never walks the document fetch/ingest path
+	// below (design §5 "执行路径").
+	if ds.Type == types.ConnectorTypeGitLabWiki {
+		return s.processRepoWikiSync(ctx, ds, kb, syncLog, config, payload, wasPaused)
+	}
+
 	// Streaming path: connectors that support it interleave fetch→ingest→
 	// checkpoint so a large sync bounds memory and resumes after a timeout
 	// instead of restarting (Tencent/WeKnora#2136). Others fall back below.
 	if sc, ok := connector.(datasource.StreamingConnector); ok {
 		return s.processSyncStreaming(ctx, sc, ds, syncLog, config, payload, wasPaused)
 	}
-
 	// Fetch items based on sync mode
 	var items []types.FetchedItem
 	var nextCursor *types.SyncCursor

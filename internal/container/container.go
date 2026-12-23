@@ -70,6 +70,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/drive"
 	"github.com/Tencent/WeKnora/internal/datasource/connector/feishu/wiki"
 	gitlabConnector "github.com/Tencent/WeKnora/internal/datasource/connector/gitlab"
+	gitlabWikiConnector "github.com/Tencent/WeKnora/internal/datasource/connector/gitlabwiki"
 	imaConnector "github.com/Tencent/WeKnora/internal/datasource/connector/ima"
 	nextcloudConnector "github.com/Tencent/WeKnora/internal/datasource/connector/nextcloud"
 	notionConnector "github.com/Tencent/WeKnora/internal/datasource/connector/notion"
@@ -98,6 +99,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/embedding"
 	"github.com/Tencent/WeKnora/internal/models/limiter" // register built-in vendors
 	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
+	"github.com/Tencent/WeKnora/internal/repowiki"
 	"github.com/Tencent/WeKnora/internal/router"
 	"github.com/Tencent/WeKnora/internal/sandbox"
 	"github.com/Tencent/WeKnora/internal/sandbox/admission"
@@ -558,6 +560,7 @@ func BuildContainer(container *dig.Container) *dig.Container {
 	logger.Debugf(ctx, "[Container] Registering data source sync framework...")
 	must(container.Provide(initConnectorRegistry))
 	must(container.Provide(datasource.NewScheduler))
+	must(container.Provide(provideRepoWikiSyncService))
 	must(container.Provide(service.NewDataSourceService))
 	must(container.Invoke(startDataSourceScheduler))
 	logger.Debugf(ctx, "[Container] Data source sync framework registered")
@@ -2095,6 +2098,30 @@ func registerIMService(imService *imPkg.Service, cleaner interfaces.ResourceClea
 	})
 }
 
+// provideRepoWikiSyncService wires the GitLab source-code Wiki pipeline: the
+// git working copy, the CodeWiki generator and the wiki publisher.
+//
+// The binaries and the working directory are deployment concerns, so they come
+// from the environment: WEKNORA_GIT_BINARY and WEKNORA_CODEWIKI_BINARY default
+// to the PATH lookups of git / codewiki, and WEKNORA_REPO_WIKI_WORK_DIR
+// defaults to a temp-dir subfolder. A deployment without CodeWiki installed
+// still starts; its syncs fail at the analysis stage with a readable reason.
+func provideRepoWikiSyncService(wikiPages interfaces.WikiPageService) *service.RepoWikiSyncService {
+	runner := &repowiki.ExecRunner{Timeout: repoWikiCommandTimeout}
+	return service.NewRepoWikiSyncService(
+		wikiPages,
+		gitlabWikiConnector.NewConnector(),
+		repowiki.NewGitCheckout(os.Getenv("WEKNORA_GIT_BINARY"), runner),
+		repowiki.NewCLIGenerator(os.Getenv("WEKNORA_CODEWIKI_BINARY"), runner),
+		strings.TrimSpace(os.Getenv("WEKNORA_REPO_WIKI_WORK_DIR")),
+	)
+}
+
+// repoWikiCommandTimeout bounds one git or CodeWiki invocation. Generation of
+// a large repository is slow, so the bound is generous; the task's own timeout
+// still stops a run that hangs.
+const repoWikiCommandTimeout = 2 * time.Hour
+
 // initConnectorRegistry creates and populates the connector registry with all available connectors.
 // Aggregates registration errors via errors.Join so a misconfigured or duplicated connector fails
 // container initialization loudly instead of silently disabling the feature at runtime.
@@ -2138,6 +2165,11 @@ func initConnectorRegistry() (*datasource.ConnectorRegistry, error) {
 	}
 	if err := registry.Register(gitlabConnector.NewConnector()); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("register gitlab connector: %w", err))
+	}
+	// GitLab source-code Wiki: same platform, different outcome — it analyses a
+	// branch and publishes wiki pages instead of ingesting repository files.
+	if err := registry.Register(gitlabWikiConnector.NewConnector()); err != nil {
+		errs = errors.Join(errs, fmt.Errorf("register gitlab_wiki connector: %w", err))
 	}
 	if err := registry.Register(seafileConnector.NewConnector()); err != nil {
 		errs = errors.Join(errs, fmt.Errorf("register seafile connector: %w", err))

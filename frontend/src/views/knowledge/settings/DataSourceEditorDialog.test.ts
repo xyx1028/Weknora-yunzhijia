@@ -839,3 +839,61 @@ test('unavailable Feishu selection refreshes deleted item title when list snapsh
     assert.ok(f.calls.some(c => c.method === 'getDataSource' && c.args[0] === 'ds-feishu-stale'))
   } finally { f.close() }
 })
+
+// --- GitLab source-code Wiki ------------------------------------------------
+
+test('a new GitLab source-code Wiki source collects the project, branch and scope', async () => {
+  const f = await fixture({ create: true })
+  try {
+    const def = f.vm.connectorDefs.find((d: any) => d.type === 'gitlab_wiki')
+    assert.ok(def, 'the connector must be offered in the type picker')
+    f.vm.selectType(def)
+    assert.equal(f.vm.step, 1)
+    assert.equal(f.vm.form.config.settings.language, 'zh')
+
+    await f.replace()
+    await f.vm.nextStep()
+    assert.equal(f.vm.step, 2)
+    // The picker is skipped: this connector has no resource tree to list.
+    assert.equal(f.calls.some(c => c.method === 'listResources'), false)
+
+    // Project and branch are required before the sync strategy step.
+    await f.vm.nextStep()
+    assert.equal(f.vm.step, 2)
+    assert.equal(f.warnings.length, 1)
+
+    f.vm.form.config.settings.project_id = 'platform/harness-go'
+    f.vm.form.config.settings.ref = 'main'
+    f.vm.form.config.settings.wiki_folder = 'harness-go / main'
+    f.vm.form.config.settings.include_paths = 'internal\ncmd'
+    f.vm.form.config.settings.exclude_paths = 'vendor/**'
+    await f.vm.nextStep()
+    assert.equal(f.vm.step, 3)
+
+    await f.vm.handleSubmit()
+    const created = f.calls.find(c => c.method === 'createDataSource' || c.method === 'updateDataSource')
+    assert.ok(created, 'saving must reach the API')
+    const settings = created!.args[created!.method === 'createDataSource' ? 0 : 1].config.settings
+    assert.equal(settings.project_id, 'platform/harness-go')
+    assert.equal(settings.ref, 'main')
+    assert.equal(settings.wiki_folder, 'harness-go / main')
+    assert.equal(settings.include_paths, 'internal\ncmd')
+    assert.equal(settings.exclude_paths, 'vendor/**')
+    assert.equal(settings.language, 'zh')
+  } finally { f.close() }
+})
+
+test('editing a GitLab source-code Wiki source keeps its saved settings', async () => {
+  const f = await fixture({
+    type: 'gitlab_wiki',
+    settings: { project_id: '42', ref: 'main', wiki_folder: 'harness-go/main', language: 'en' },
+  })
+  try {
+    assert.equal(f.vm.form.config.settings.project_id, '42')
+    assert.equal(f.vm.gitlabWikiLanguage, 'en')
+    await f.vm.nextStep()
+    assert.equal(f.vm.step, 2)
+    await f.vm.nextStep()
+    assert.equal(f.vm.step, 3, 'a complete saved configuration passes validation')
+  } finally { f.close() }
+})

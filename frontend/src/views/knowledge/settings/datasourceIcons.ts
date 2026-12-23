@@ -22,6 +22,8 @@ export const datasourceIconMap: Record<string, string> = {
   rss: rssIcon,
   confluence: confluenceIcon,
   gitlab: gitlabIcon,
+  // The source-code Wiki connector is the same platform, so it shares the icon.
+  gitlab_wiki: gitlabIcon,
   ima: imaIcon,
   seafile: seafileIcon,
   nextcloud: nextcloudIcon,

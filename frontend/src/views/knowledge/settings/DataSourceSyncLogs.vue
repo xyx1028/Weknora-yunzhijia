@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { ref, watch, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getSyncLogs, type SyncLog, type SyncItemError, type SyncDeletedItem } from '@/api/datasource'
+import {
+  getSyncLogs,
+  type SyncLog,
+  type SyncItemError,
+  type SyncDeletedItem,
+  type RepoWikiSyncDetail,
+} from '@/api/datasource'
 import AssistantActionButton from '@/components/assistant/AssistantActionButton.vue'
 
 const props = defineProps<{
@@ -146,6 +152,18 @@ function deletedItems(log: SyncLog): SyncDeletedItem[] {
 
 function deletedItemsCount(log: SyncLog): number {
   return Math.max(log.items_deleted || 0, (log.result?.deleted_items || []).length)
+}
+
+// A GitLab source-code Wiki round records what a document sync has no field
+// for: the stage it reached, the analysed commit and the generation mode.
+function repoWiki(log: SyncLog): RepoWikiSyncDetail | undefined {
+  return log.result?.repo_wiki
+}
+
+// Commits are shown short: the full SHA is noise in a timeline row.
+function shortCommit(commit?: string): string {
+  const sha = (commit || '').trim()
+  return sha.length > 8 ? sha.slice(0, 8) : sha
 }
 
 function formatDeletedItem(item: SyncDeletedItem): string {
@@ -293,6 +311,39 @@ const groupedLogs = computed(() => {
                   <span class="detail-label">{{ t('datasource.logMetric.total') }}</span>
                   <span>{{ log.items_total }}</span>
                 </div>
+                <!-- Source-code Wiki rounds: trigger, analysed commit and
+                     generation mode, plus the pages a human kept. -->
+                <template v-if="repoWiki(log)">
+                  <div v-if="repoWiki(log)!.trigger" class="detail-row">
+                    <span class="detail-label">{{ t('datasource.repoWikiLog.trigger') }}</span>
+                    <span>{{ t(`datasource.repoWikiLog.trigger_${repoWiki(log)!.trigger}`, repoWiki(log)!.trigger!) }}</span>
+                  </div>
+                  <div v-if="repoWiki(log)!.project" class="detail-row">
+                    <span class="detail-label">{{ t('datasource.repoWikiLog.target') }}</span>
+                    <span>{{ repoWiki(log)!.project }} · {{ repoWiki(log)!.ref }}</span>
+                  </div>
+                  <div v-if="repoWiki(log)!.commit" class="detail-row">
+                    <span class="detail-label">{{ t('datasource.repoWikiLog.commit') }}</span>
+                    <span>{{ shortCommit(repoWiki(log)!.commit) }}</span>
+                  </div>
+                  <div v-if="repoWiki(log)!.mode" class="detail-row">
+                    <span class="detail-label">{{ t('datasource.repoWikiLog.mode') }}</span>
+                    <span>{{ t(`datasource.repoWikiLog.mode_${repoWiki(log)!.mode}`) }}</span>
+                  </div>
+                  <div v-if="repoWiki(log)!.stage" class="detail-row">
+                    <span class="detail-label">{{ t('datasource.repoWikiLog.stage') }}</span>
+                    <span>{{ t(`datasource.repoWikiLog.stage_${repoWiki(log)!.stage}`) }}</span>
+                  </div>
+                  <div v-if="repoWiki(log)!.conflicts?.length" class="detail-row">
+                    <span class="detail-label">{{ t('datasource.repoWikiLog.conflicts') }}</span>
+                    <span>{{ repoWiki(log)!.conflicts!.length }}</span>
+                  </div>
+                  <div v-if="repoWiki(log)!.pending?.length" class="detail-row">
+                    <span class="detail-label">{{ t('datasource.repoWikiLog.pending') }}</span>
+                    <span>{{ repoWiki(log)!.pending!.length }}</span>
+                  </div>
+                </template>
+
                 <!-- Localised failure summary; raw error_message only for a
                      pure infra failure with no per-document detail. -->
                 <div v-if="log.items_failed > 0" class="tl-error">

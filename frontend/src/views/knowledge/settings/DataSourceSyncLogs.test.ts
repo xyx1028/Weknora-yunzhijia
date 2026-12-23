@@ -138,3 +138,94 @@ test('DataSourceSyncLogs surfaces deleted_items with titles and external IDs acr
     app.unmount()
   }
 })
+
+test('DataSourceSyncLogs exposes the source-code Wiki run detail of a gitlab_wiki round', async () => {
+  const logs = [
+    {
+      id: 'log-repo-wiki',
+      data_source_id: 'ds-repo-wiki',
+      status: 'partial',
+      started_at: '2026-11-19T02:00:00Z',
+      finished_at: '2026-11-19T02:14:31Z',
+      items_total: 9,
+      items_created: 0,
+      items_updated: 2,
+      items_deleted: 0,
+      items_skipped: 7,
+      items_failed: 0,
+      error_message: '1 page(s) kept their manually edited version',
+      result: {
+        total: 9,
+        updated: 2,
+        skipped: 7,
+        repo_wiki: {
+          stage: 'done',
+          trigger: 'schedule',
+          commit: 'b72d610cafebabe',
+          mode: 'incremental',
+          published_commit: 'b72d610cafebabe',
+          project: 'platform/harness-go',
+          ref: 'main',
+          conflicts: ['concept/repo-71b83506-modules-tools'],
+        },
+      },
+    },
+    {
+      id: 'log-document-sync',
+      data_source_id: 'ds-repo-wiki',
+      status: 'success',
+      started_at: '2026-11-19T01:00:00Z',
+      finished_at: '2026-11-19T01:00:04Z',
+      items_total: 1,
+      items_created: 1,
+      items_updated: 0,
+      items_deleted: 0,
+      items_skipped: 0,
+      items_failed: 0,
+      error_message: '',
+      result: { total: 1, created: 1 },
+    },
+  ]
+
+  const props = reactive({ visible: false, dataSourceId: 'ds-repo-wiki', dataSourceName: 'harness-go 源码 Wiki' })
+  const exports: any = {}
+  runInNewContext(compiled, {
+    exports,
+    require(name: string) {
+      if (name === 'vue') return require('vue')
+      if (name === 'vue-i18n') return { useI18n: () => ({ t: (key: string) => key }) }
+      if (name === '@/api/datasource') return { async getSyncLogs() { return { data: logs } } }
+      return { default: {} }
+    },
+    Date, Math, JSON,
+  })
+  const component = exports.default
+  component.render = () => null
+  const renderer = createRenderer<any, any>({
+    createElement: () => ({}), createText: () => ({}), createComment: () => ({}),
+    insert() {}, remove() {}, setElementText() {}, setText() {}, patchProp() {},
+    parentNode: () => null, nextSibling: () => null,
+  })
+  const instance = ref<any>()
+  const app = renderer.createApp({ render: () => h(component, { ...props, ref: instance }) })
+  app.mount({})
+  try {
+    props.visible = true
+    await flush()
+    const vm = instance.value
+
+    const detail = vm.repoWiki(vm.logs[0])
+    assert.ok(detail, 'a source-code Wiki round must expose its detail')
+    assert.equal(detail.trigger, 'schedule')
+    assert.equal(detail.mode, 'incremental')
+    assert.equal(detail.stage, 'done')
+    assert.equal(detail.project, 'platform/harness-go')
+    assert.equal(detail.conflicts.length, 1)
+    assert.equal(vm.shortCommit(detail.commit), 'b72d610c')
+
+    // A document sync has no such detail, so the section stays hidden.
+    assert.equal(vm.repoWiki(vm.logs[1]), undefined)
+  } finally {
+    app.unmount()
+  }
+})

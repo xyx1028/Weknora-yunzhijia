@@ -41,9 +41,14 @@ const (
 	ConnectorTypeIMAP        = "imap"
 	ConnectorTypeRSS         = "rss"
 	ConnectorTypeGitLab      = "gitlab"
-	ConnectorTypeIMA         = "ima"
-	ConnectorTypeSeafile     = "seafile"
-	ConnectorTypeNextcloud   = "nextcloud"
+	// ConnectorTypeGitLabWiki analyses a GitLab repository's source code and
+	// publishes the generated module documentation into the knowledge base's
+	// native Wiki, instead of ingesting repository files as documents the way
+	// ConnectorTypeGitLab does. See mydoc_xyx/1.GitLab源码Wiki同步设计.md.
+	ConnectorTypeGitLabWiki = "gitlab_wiki"
+	ConnectorTypeIMA        = "ima"
+	ConnectorTypeSeafile    = "seafile"
+	ConnectorTypeNextcloud  = "nextcloud"
 
 	// Sync modes
 	SyncModeIncremental = "incremental"
@@ -449,7 +454,53 @@ type SyncResult struct {
 
 	// Updated cursor for next incremental sync
 	NextCursor *SyncCursor `json:"next_cursor,omitempty"`
+
+	// RepoWiki carries the source-code Wiki run detail (stage, trigger,
+	// analysed commit, generation mode, conflicts). Only set by the
+	// ConnectorTypeGitLabWiki path; nil for document connectors.
+	RepoWiki *RepoWikiSyncDetail `json:"repo_wiki,omitempty"`
 }
+
+// RepoWikiSyncDetail records what one GitLab source-code Wiki round did, so
+// the sync-log drawer can show the stage it reached, the commit it analysed,
+// whether generation was full or incremental, and which pages were left to a
+// human (manual edits) or to a retry.
+type RepoWikiSyncDetail struct {
+	// Stage reached: connect, fetch, analyze, validate, publish, done.
+	Stage string `json:"stage,omitempty"`
+	// Trigger is "manual" or "scheduled".
+	Trigger string `json:"trigger,omitempty"`
+	// Commit is the branch head this round pinned its work to.
+	Commit string `json:"commit,omitempty"`
+	// Mode is "full", "incremental" or "none" (nothing to do).
+	Mode string `json:"mode,omitempty"`
+	// PublishedCommit is the newest commit whose pages are fully published.
+	PublishedCommit string `json:"published_commit,omitempty"`
+	// Project and Ref identify the analysed GitLab project and branch.
+	Project string `json:"project,omitempty"`
+	Ref     string `json:"ref,omitempty"`
+	// Conflicts lists slugs kept at their human-edited version this round.
+	Conflicts []string `json:"conflicts,omitempty"`
+	// Pending lists slugs whose publish did not succeed and will be retried.
+	Pending []string `json:"pending,omitempty"`
+}
+
+// RepoWikiSyncStages are the stages a source-code Wiki round moves through.
+const (
+	RepoWikiStageConnect  = "connect"
+	RepoWikiStageFetch    = "fetch"
+	RepoWikiStageAnalyze  = "analyze"
+	RepoWikiStageValidate = "validate"
+	RepoWikiStagePublish  = "publish"
+	RepoWikiStageDone     = "done"
+)
+
+// RepoWiki generation modes.
+const (
+	RepoWikiModeFull        = "full"
+	RepoWikiModeIncremental = "incremental"
+	RepoWikiModeNone        = "none"
+)
 
 // MetaKeySelectedResourceDeleted marks an IsDeleted FetchedItem emitted when a
 // directly selected resource in config.resource_ids has been deleted upstream.

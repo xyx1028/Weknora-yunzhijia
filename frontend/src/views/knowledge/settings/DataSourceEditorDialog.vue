@@ -272,6 +272,33 @@ const driveFolderTokenError = ref('')
 const driveRootLoaded = ref(false)
 const isDriveConnector = (type: string) => type === 'feishu_drive' || type === 'lark_drive'
 const isGitLabConnector = (type: string) => type === 'gitlab'
+// GitLab 源码 Wiki：绑定一个项目与分支，生成的模块文档发布到知识库 Wiki,
+// 因此第二步收集的是分析范围而不是待同步的文件列表。
+const isGitLabWikiConnector = (type: string) => type === 'gitlab_wiki'
+const gitlabWikiLanguages = computed(() => [
+  { label: t('datasource.gitlabWiki.languageZh'), value: 'zh' },
+  { label: t('datasource.gitlabWiki.languageEn'), value: 'en' },
+])
+// 语言留空时后端按简体中文处理，这里显式展示默认值避免误解。
+const gitlabWikiLanguage = computed({
+  get: () => String(form.value.config.settings.language || 'zh'),
+  set: (language: string) => {
+    form.value.config.settings = { ...form.value.config.settings, language }
+  },
+})
+function validateGitLabWikiSettings(): boolean {
+  const settings = form.value.config.settings || {}
+  for (const [key, labelKey] of [
+    ['project_id', 'datasource.gitlabWiki.projectId'],
+    ['ref', 'datasource.gitlabWiki.ref'],
+  ] as const) {
+    if (!String(settings[key] || '').trim()) {
+      MessagePlugin.warning(`${t(labelKey)} ${t('datasource.isRequired')}`)
+      return false
+    }
+  }
+  return true
+}
 // Feishu/Lark wiki + Drive connectors share the docx parse-mode setting.
 const isFeishuFamilyConnector = (type: string) =>
   type === 'feishu' || type === 'lark' || type === 'feishu_drive' || type === 'lark_drive'
@@ -812,6 +839,16 @@ const connectorDefs = computed<ConnectorDef[]>(() => [
     ],
   },
   {
+    // GitLab source-code Wiki: same credentials as the GitLab file connector,
+    // but the project/branch and the analysis scope are collected in step 2.
+    type: 'gitlab_wiki', available: true, docUrl: '', permissionDocUrl: '', permissionPageUrl: '',
+    requiredPermissions: ['read_api', 'read_repository'],
+    fields: [
+      { key: 'base_url', labelKey: 'datasource.gitlab.baseUrl', placeholder: 'https://gitlab.example.com' },
+      { key: 'access_token', labelKey: 'datasource.gitlab.accessToken', placeholder: '', secret: true },
+    ],
+  },
+  {
     type: 'seafile', available: true, docUrl: 'https://help.seafile.com/',
     permissionDocUrl: '', permissionPageUrl: '', requiredPermissions: [],
     fields: [
@@ -1014,6 +1051,9 @@ function selectType(def: ConnectorDef) {
     form.value.config.settings = { ...form.value.config.settings, folder_mode: 'toc' }
   }
   if (isGitLabConnector(def.type)) addGitLabProject()
+  if (isGitLabWikiConnector(def.type)) {
+    form.value.config.settings = { language: 'zh', ...form.value.config.settings }
+  }
   rssAuthHeaders.value = []
   step.value = 1
 }
@@ -1432,6 +1472,9 @@ async function nextStep() {
       return
     }
   }
+  if (step.value === 2 && isGitLabWikiConnector(form.value.type) && !validateGitLabWikiSettings()) {
+    return
+  }
   // Seafile has no "whole account" scope: the backend rejects an empty selection.
   if (step.value === 2 && isSeafileConnector(form.value.type) && selectedResourceIds.value.length === 0) {
     MessagePlugin.warning(t('datasource.seafile.selectionRequired'))
@@ -1453,7 +1496,9 @@ async function nextStep() {
       }
       return
     }
-    if (isGitLabConnector(form.value.type)) return
+    // Neither GitLab connector lists resources: the file connector collects
+    // project rows, the source-code Wiki collects one project and branch.
+    if (isGitLabConnector(form.value.type) || isGitLabWikiConnector(form.value.type)) return
     loadResources()
   }
 }
@@ -2074,7 +2119,61 @@ const drawerConfirmText = computed(() => {
 
     <!-- Step 2: Select resources -->
     <section v-if="step === 2" class="setting-drawer__section ds-resource-section">
-      <template v-if="isGitLabConnector(form.type)">
+      <template v-if="isGitLabWikiConnector(form.type)">
+        <h4 class="setting-drawer__section-title">{{ t('datasource.gitlabWiki.sectionTitle') }}</h4>
+        <p class="ds-resource-hint">{{ t('datasource.gitlabWiki.sectionHint') }}</p>
+        <div class="form-item">
+          <label class="form-label required">{{ t('datasource.gitlabWiki.projectId') }}</label>
+          <t-input
+            v-model="form.config.settings.project_id"
+            :placeholder="t('datasource.gitlabWiki.projectIdPlaceholder')"
+          />
+        </div>
+        <div class="form-item">
+          <label class="form-label required">{{ t('datasource.gitlabWiki.ref') }}</label>
+          <t-input
+            v-model="form.config.settings.ref"
+            :placeholder="t('datasource.gitlabWiki.refPlaceholder')"
+          />
+        </div>
+        <div class="form-item">
+          <label class="form-label">{{ t('datasource.gitlabWiki.wikiFolder') }}</label>
+          <t-input
+            v-model="form.config.settings.wiki_folder"
+            :placeholder="t('datasource.gitlabWiki.wikiFolderPlaceholder')"
+          />
+          <p class="form-desc">{{ t('datasource.gitlabWiki.wikiFolderHint') }}</p>
+        </div>
+        <div class="form-item">
+          <label class="form-label">{{ t('datasource.gitlabWiki.includePaths') }}</label>
+          <t-textarea
+            v-model="form.config.settings.include_paths"
+            :placeholder="t('datasource.gitlabWiki.includePathsPlaceholder')"
+            :autosize="{ minRows: 2, maxRows: 5 }"
+          />
+        </div>
+        <div class="form-item">
+          <label class="form-label">{{ t('datasource.gitlabWiki.excludePaths') }}</label>
+          <t-textarea
+            v-model="form.config.settings.exclude_paths"
+            :placeholder="t('datasource.gitlabWiki.excludePathsPlaceholder')"
+            :autosize="{ minRows: 2, maxRows: 5 }"
+          />
+        </div>
+        <div class="form-item">
+          <label class="form-label">{{ t('datasource.gitlabWiki.language') }}</label>
+          <t-select v-model="gitlabWikiLanguage" :options="gitlabWikiLanguages" />
+        </div>
+        <div class="form-item">
+          <label class="form-label">{{ t('datasource.gitlabWiki.model') }}</label>
+          <t-input
+            v-model="form.config.settings.model_id"
+            :placeholder="t('datasource.gitlabWiki.modelPlaceholder')"
+          />
+          <p class="form-desc">{{ t('datasource.gitlabWiki.modelHint') }}</p>
+        </div>
+      </template>
+      <template v-else-if="isGitLabConnector(form.type)">
         <h4 class="setting-drawer__section-title">{{ t('datasource.gitlab.projects') }}</h4>
         <p class="ds-resource-hint">{{ t('datasource.gitlab.projectsHint') }}</p>
         <div class="gitlab-project-list">

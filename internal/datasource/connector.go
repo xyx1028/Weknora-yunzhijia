@@ -343,6 +343,14 @@ var ConnectorMetadataRegistry = map[string]ConnectorMetadata{
 		AuthType:     "token",
 		Capabilities: []string{"incremental", "hierarchical"},
 	},
+	types.ConnectorTypeGitLabWiki: {
+		Type:         types.ConnectorTypeGitLabWiki,
+		Name:         "GitLab 源码 Wiki",
+		Description:  "Analyse a GitLab branch's source code and publish module docs into the Wiki",
+		Priority:     8,
+		AuthType:     "token",
+		Capabilities: []string{"incremental", "hierarchical"},
+	},
 	types.ConnectorTypeSeafile: {
 		Type:         types.ConnectorTypeSeafile,
 		Name:         "Seafile",
