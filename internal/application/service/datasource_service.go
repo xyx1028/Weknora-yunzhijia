@@ -37,6 +37,7 @@ type DataSourceService struct {
 	tenantRepo        interfaces.TenantRepository
 	tagService        interfaces.KnowledgeTagService
 	audit             interfaces.AuditLogService
+	taskInspector     interfaces.TaskInspector
 	// repoWikiSync handles types.ConnectorTypeGitLabWiki, which publishes
 	// generated wiki pages instead of ingesting documents. Nil on deployments
 	// that did not wire the source-code Wiki pipeline.
@@ -56,6 +57,7 @@ func NewDataSourceService(
 	tagService interfaces.KnowledgeTagService,
 	audit interfaces.AuditLogService,
 	repoWikiSync *RepoWikiSyncService,
+	taskInspector interfaces.TaskInspector,
 ) interfaces.DataSourceService {
 	return &DataSourceService{
 		dsRepo:            dsRepo,
@@ -68,6 +70,7 @@ func NewDataSourceService(
 		tenantRepo:        tenantRepo,
 		tagService:        tagService,
 		audit:             audit,
+		taskInspector:     taskInspector,
 		repoWikiSync:      repoWikiSync,
 	}
 }
@@ -508,17 +511,25 @@ func (s *DataSourceService) ManualSync(ctx context.Context, dsID string) (*types
 		return nil, datasource.ErrDataSourceNotActive
 	}
 
-	// Create sync log
+	// Reserve the active slot before enqueueing. The production repository
+	// serializes this claim on the data-source row so separate API replicas
+	// cannot create competing source-Wiki rounds.
 	syncLog := &types.SyncLog{
 		DataSourceID: dsID,
 		TenantID:     ds.TenantID,
 		Status:       types.SyncLogStatusRunning,
 		StartedAt:    time.Now().UTC(),
 	}
-
-	if err := s.syncLogRepo.Create(ctx, syncLog); err != nil {
-		logger.Errorf(ctx, "failed to create sync log: %v", err)
-		return nil, err
+	existing, claimed, claimErr := s.syncLogRepo.ClaimRunning(ctx, syncLog)
+	if claimErr != nil {
+		logger.Errorf(ctx, "failed to claim sync slot: %v", claimErr)
+		return nil, claimErr
+	}
+	if !claimed {
+		if existing == nil {
+			return nil, errors.New("sync slot claim returned no running log")
+		}
+		return existing, nil
 	}
 
 	// Enqueue sync task
@@ -542,7 +553,16 @@ func (s *DataSourceService) ManualSync(ctx context.Context, dsID string) (*types
 		syncLog.Status = types.SyncLogStatusFailed
 		syncLog.FinishedAt = timePtr(time.Now().UTC())
 		syncLog.ErrorMessage = err.Error()
-		_ = s.syncLogRepo.Update(ctx, syncLog)
+		if updateErr := s.syncLogRepo.Update(ctx, syncLog); errors.Is(updateErr, datasource.ErrSyncCanceled) {
+			// A concurrent cancel owns the terminal outcome. Do not mark the
+			// source as errored or disable its schedule because its enqueue
+			// failure belongs to a round the user already stopped.
+			current, readErr := s.syncLogRepo.FindByID(ctx, syncLog.ID)
+			if readErr == nil && current != nil {
+				return current, nil
+			}
+			return nil, updateErr
+		}
 		if ds.Status != types.DataSourceStatusPaused {
 			ds.Status = types.DataSourceStatusError
 		}
@@ -561,6 +581,77 @@ func (s *DataSourceService) ManualSync(ctx context.Context, dsID string) (*types
 			"name": ds.Name, "type": ds.Type, "sync_log_id": syncLog.ID,
 			"task_id": info.ID, "trigger": "manual", "processing_status": "pending",
 		})
+	return syncLog, nil
+}
+
+// CancelSync stops the active GitLab source-code Wiki round without pausing or
+// deleting its data source. The durable log transition happens first so a
+// retry, another worker, or a queue outage can never restart the canceled run.
+func (s *DataSourceService) CancelSync(ctx context.Context, dsID string) (*types.SyncLog, error) {
+	ds, err := s.GetDataSource(ctx, dsID)
+	if err != nil {
+		return nil, err
+	}
+	if ds.Type != types.ConnectorTypeGitLabWiki {
+		return nil, datasource.ErrSyncCancellationUnsupported
+	}
+	if s.syncLogRepo == nil {
+		return nil, errors.New("sync cancellation is not available")
+	}
+	syncLog, err := s.syncLogRepo.FindLatest(ctx, dsID)
+	if err != nil {
+		return nil, err
+	}
+	if syncLog == nil {
+		return nil, datasource.ErrSyncNotRunning
+	}
+	if syncLog.Status == types.SyncLogStatusCanceled {
+		return syncLog, nil
+	}
+	if syncLog.Status != types.SyncLogStatusRunning {
+		return nil, datasource.ErrSyncNotRunning
+	}
+	canceller, ok := s.syncLogRepo.(interfaces.SyncLogCancellationRepository)
+	if !ok {
+		return nil, errors.New("sync cancellation is not available")
+	}
+	canceled, err := canceller.CancelRunning(ctx, syncLog.ID)
+	if err != nil {
+		return nil, err
+	}
+	if !canceled {
+		// A completion can win between FindLatest and the conditional update.
+		// Refresh once so a repeated cancellation of the same record is safely
+		// idempotent while a finished record reports the accurate conflict.
+		current, readErr := s.syncLogRepo.FindByID(ctx, syncLog.ID)
+		if readErr != nil {
+			return nil, readErr
+		}
+		if current.Status == types.SyncLogStatusCanceled {
+			return current, nil
+		}
+		return nil, datasource.ErrSyncNotRunning
+	}
+	now := time.Now().UTC()
+	syncLog.Status = types.SyncLogStatusCanceled
+	syncLog.FinishedAt = &now
+	syncLog.ErrorMessage = ""
+
+	// Lite mode has no queue inspector, so also signal a local source-Wiki
+	// worker directly. The sync-log ID fences the signal from any newer round.
+	if s.repoWikiSync != nil {
+		s.repoWikiSync.Cancel(ds.ID, syncLog.ID)
+	}
+	if taskCanceller, ok := s.taskInspector.(interfaces.DataSourceSyncTaskCanceller); ok {
+		cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if _, _, cancelErr := taskCanceller.CancelTasksForDataSourceSync(cancelCtx, ds.ID, syncLog.ID); cancelErr != nil {
+			logger.Warnf(ctx, "failed to cancel queued sync task: ds=%s log=%s: %v", ds.ID, syncLog.ID, cancelErr)
+		}
+	}
+	recordKBActivity(ctx, s.audit, ds.TenantID, ds.KnowledgeBaseID,
+		types.AuditActionDataSourceSyncCanceled, "data_source", ds.ID, types.AuditOutcomeCanceled,
+		map[string]any{"name": ds.Name, "type": ds.Type, "sync_log_id": syncLog.ID})
 	return syncLog, nil
 }
 
@@ -731,7 +822,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		syncLog.Status = types.SyncLogStatusFailed
 		syncLog.FinishedAt = timePtr(time.Now().UTC())
 		syncLog.ErrorMessage = fmt.Sprintf("Connector not found: %s", ds.Type)
-		_ = s.syncLogRepo.Update(ctx, syncLog)
+		if updateErr := s.syncLogRepo.Update(ctx, syncLog); errors.Is(updateErr, datasource.ErrSyncCanceled) {
+			return nil
+		}
 		if !wasPaused {
 			ds.Status = types.DataSourceStatusError
 		}
@@ -747,7 +840,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		syncLog.Status = types.SyncLogStatusFailed
 		syncLog.FinishedAt = timePtr(time.Now().UTC())
 		syncLog.ErrorMessage = fmt.Sprintf("Invalid configuration: %v", err)
-		_ = s.syncLogRepo.Update(ctx, syncLog)
+		if updateErr := s.syncLogRepo.Update(ctx, syncLog); errors.Is(updateErr, datasource.ErrSyncCanceled) {
+			return nil
+		}
 		if !wasPaused {
 			ds.Status = types.DataSourceStatusError
 		}
@@ -810,7 +905,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		syncLog.Status = types.SyncLogStatusFailed
 		syncLog.FinishedAt = timePtr(time.Now().UTC())
 		syncLog.ErrorMessage = fmt.Sprintf("Fetch failed: %v", fetchErr)
-		_ = s.syncLogRepo.Update(ctx, syncLog)
+		if updateErr := s.syncLogRepo.Update(ctx, syncLog); errors.Is(updateErr, datasource.ErrSyncCanceled) {
+			return nil
+		}
 		if !wasPaused {
 			ds.Status = types.DataSourceStatusError
 		}
@@ -833,7 +930,9 @@ func (s *DataSourceService) ProcessSync(ctx context.Context, task *asynq.Task) e
 		syncLog.Status = types.SyncLogStatusFailed
 		syncLog.FinishedAt = timePtr(time.Now().UTC())
 		syncLog.ErrorMessage = fmt.Sprintf("Failed to get tenant info: %v", err)
-		_ = s.syncLogRepo.Update(ctx, syncLog)
+		if updateErr := s.syncLogRepo.Update(ctx, syncLog); errors.Is(updateErr, datasource.ErrSyncCanceled) {
+			return nil
+		}
 		if !wasPaused {
 			ds.Status = types.DataSourceStatusError
 		}
@@ -1672,6 +1771,12 @@ func (s *DataSourceService) updateSyncRunResult(
 	syncLog.ErrorMessage = errorMessage
 	syncLog.Result = resultJSON
 	logErr := s.syncLogRepo.UpdateResult(ctx, syncLog)
+	if errors.Is(logErr, datasource.ErrSyncCanceled) {
+		// Cancellation won the race with this worker's completion. Keep the
+		// data source's cursor and last-success state unchanged so the next
+		// manual run resumes from the last fully accepted round.
+		return nil
+	}
 	if logErr != nil {
 		logger.Errorf(ctx, "failed to update sync log: %v", logErr)
 	}

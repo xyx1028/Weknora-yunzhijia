@@ -2,9 +2,12 @@ package repowiki
 
 import (
 	"context"
+	"encoding/base64"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -15,8 +18,7 @@ type CheckoutRequest struct {
 	Dir string
 	// RemoteURL is the repository HTTPS URL without credentials.
 	RemoteURL string
-	// Token is the GitLab access token used for this fetch. It is passed as
-	// part of the fetch URL and never written into .git/config or logs.
+	// Token is passed to the fetch command's environment only.
 	Token string
 	// Ref is the branch to fetch.
 	Ref string
@@ -55,79 +57,158 @@ func (c *GitCheckout) binary() string {
 
 // Prepare makes req.Commit the checked-out revision of req.Dir, initialising
 // the repository on first use.
-//
-// The credentialed URL is passed to `git fetch` as an argument instead of being
-// stored as a remote, so the token never lands in .git/config. Errors are
-// returned with the token stripped from the message.
 func (c *GitCheckout) Prepare(ctx context.Context, req CheckoutRequest) error {
 	if strings.TrimSpace(req.Dir) == "" {
 		return fmt.Errorf("repowiki: checkout dir is required")
 	}
-	if strings.TrimSpace(req.Commit) == "" {
-		return fmt.Errorf("repowiki: checkout commit is required")
+	// The commit, the ref and the remote all reach git as command arguments,
+	// and git reads a leading "-" as an option (`--upload-pack=<cmd>` runs a
+	// command). They come from an API response, so they are validated here
+	// rather than trusted.
+	if err := ValidateCommit(req.Commit); err != nil {
+		return err
+	}
+	if ref := strings.TrimSpace(req.Ref); ref != "" {
+		if err := ValidateRef(ref); err != nil {
+			return err
+		}
+	}
+	if err := validateFetchURL(req.RemoteURL); err != nil {
+		return err
+	}
+	remote := strings.TrimSpace(req.RemoteURL)
+	token := strings.TrimSpace(req.Token)
+	if token != "" && !strings.HasPrefix(strings.ToLower(remote), "https://") {
+		return fmt.Errorf("repowiki: authenticated repository fetch requires HTTPS")
 	}
 	if err := os.MkdirAll(req.Dir, 0o700); err != nil {
 		return fmt.Errorf("repowiki: create checkout dir: %w", err)
 	}
 	if _, err := os.Stat(filepath.Join(req.Dir, ".git")); err != nil {
-		if _, err := c.run(ctx, req, "init", "-q"); err != nil {
+		if err := c.run(ctx, req, "init", nil, "init", "-q"); err != nil {
 			return err
 		}
 	}
-	fetchURL, err := AuthenticatedRemoteURL(req.RemoteURL, req.Token)
-	if err != nil {
-		return err
+	fetchArgs := []string{"-c", "http.followRedirects=false", "-c", "credential.helper="}
+	fetchEnv := []string{"GIT_TERMINAL_PROMPT=0", "GIT_TRACE_REDACT=1"}
+	if token != "" {
+		const authEnv = "WEKNORA_REPO_WIKI_GIT_AUTH"
+		fetchArgs = append(fetchArgs, "--config-env=http."+remote+".extraHeader="+authEnv)
+		fetchEnv = append(fetchEnv, authEnv+"=Authorization: Basic "+gitBasicAuth(token))
 	}
 	ref := strings.TrimSpace(req.Ref)
 	if ref == "" {
 		ref = req.Commit
 	}
-	if _, err := c.run(ctx, req, "fetch", "--no-tags", "--force", fetchURL, ref); err != nil {
+	// "--" keeps the repository and refspec positional: without it a ref that
+	// starts with a dash is parsed as a fetch option.
+	fetchArgs = append(fetchArgs, "fetch", "--no-tags", "--force", "--", remote, ref)
+	if err := c.run(ctx, req, "fetch", fetchEnv, fetchArgs...); err != nil {
 		return err
 	}
-	if _, err := c.run(ctx, req, "checkout", "--force", "--detach", req.Commit); err != nil {
+	if err := c.run(ctx, req, "checkout", nil, "checkout", "--force", "--detach", strings.TrimSpace(req.Commit)); err != nil {
 		return err
 	}
 	// Drop files left by a previous generation so the analysis sees the
 	// commit's tree and nothing else. Ignored files are kept: they hold the
 	// generator's per-binding cache.
-	if _, err := c.run(ctx, req, "clean", "-fd"); err != nil {
+	if err := c.run(ctx, req, "clean", nil, "clean", "-fd"); err != nil {
 		return err
 	}
 	return nil
 }
 
-func (c *GitCheckout) run(ctx context.Context, req CheckoutRequest, args ...string) ([]byte, error) {
-	out, err := c.Runner.Run(ctx, req.Dir, c.binary(), args...)
+func (c *GitCheckout) run(ctx context.Context, req CheckoutRequest, action string, env []string, args ...string) error {
+	out, err := c.Runner.Run(ctx, req.Dir, c.binary(), env, args...)
 	if err != nil {
-		return out, fmt.Errorf("git %s: %s: %s",
-			args[0], Redact(err, req.Token), Redact(tailOutput(out), req.Token))
+		detail := err.Error()
+		output := string(out)
+		if token := strings.TrimSpace(req.Token); token != "" {
+			auth := gitBasicAuth(token)
+			detail = strings.ReplaceAll(detail, auth, "***")
+			output = strings.ReplaceAll(output, auth, "***")
+		}
+		return fmt.Errorf("git %s: %s: %s", action, Redact(detail, req.Token), tailOutput([]byte(Redact(output, req.Token))))
 	}
-	return out, nil
+	return nil
 }
 
-// AuthenticatedRemoteURL embeds the access token into an HTTPS clone URL the
-// way GitLab expects for token authentication (oauth2:<token>@host).
-func AuthenticatedRemoteURL(remoteURL, token string) (string, error) {
+func gitBasicAuth(token string) string {
+	return base64.StdEncoding.EncodeToString([]byte("oauth2:" + token))
+}
+
+// commitRe is a full or abbreviated git object name. A commit reaches git as
+// a command argument, so it is held to the hexadecimal shape instead of being
+// forwarded as the API reported it.
+var commitRe = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
+
+// ValidateCommit refuses anything that is not a git object name.
+func ValidateCommit(commit string) error {
+	c := strings.TrimSpace(commit)
+	if c == "" {
+		return fmt.Errorf("repowiki: checkout commit is required")
+	}
+	if !commitRe.MatchString(c) {
+		return fmt.Errorf("repowiki: %q is not a valid commit id", commit)
+	}
+	return nil
+}
+
+// ValidateRef applies the parts of git's refname rules that matter for a
+// branch passed on a command line: no leading dash (git would read it as an
+// option), no whitespace or shell-significant characters, no path traversal.
+// See git-check-ref-format(1).
+func ValidateRef(ref string) error {
+	r := strings.TrimSpace(ref)
+	switch {
+	case r == "":
+		return fmt.Errorf("repowiki: branch is required")
+	case strings.HasPrefix(r, "-"):
+		return fmt.Errorf("repowiki: branch %q may not start with '-'", ref)
+	case strings.HasPrefix(r, "/") || strings.HasSuffix(r, "/"):
+		return fmt.Errorf("repowiki: branch %q may not start or end with '/'", ref)
+	case strings.HasPrefix(r, ".") || strings.HasSuffix(r, "."):
+		return fmt.Errorf("repowiki: branch %q may not start or end with '.'", ref)
+	case strings.Contains(r, ".."), strings.Contains(r, "//"):
+		return fmt.Errorf("repowiki: branch %q contains an invalid sequence", ref)
+	case strings.HasSuffix(r, ".lock"):
+		return fmt.Errorf("repowiki: branch %q may not end with '.lock'", ref)
+	case r == "@":
+		return fmt.Errorf("repowiki: branch %q is not a branch name", ref)
+	}
+	for _, c := range r {
+		if c <= 0x20 || c == 0x7f || strings.ContainsRune("~^:?*[\\", c) {
+			return fmt.Errorf("repowiki: branch %q contains an invalid character", ref)
+		}
+	}
+	return nil
+}
+
+// validateFetchURL keeps git on the transports this feature is meant to use.
+// A clone URL comes from the GitLab API, and git transports such as ext:: or
+// file:// run commands or read local paths, so only HTTP(S) is accepted.
+func validateFetchURL(remoteURL string) error {
 	remote := strings.TrimSpace(remoteURL)
 	if remote == "" {
-		return "", fmt.Errorf("repowiki: repository URL is required")
+		return fmt.Errorf("repowiki: repository URL is required")
 	}
-	if strings.TrimSpace(token) == "" {
-		return remote, nil
+	if strings.ContainsAny(remote, " \t\r\n") {
+		return fmt.Errorf("repowiki: repository URL contains whitespace")
 	}
-	const scheme = "https://"
-	if !strings.HasPrefix(remote, scheme) {
-		// Only HTTPS carries the token; anything else (ssh, git) is returned
-		// untouched so credentials are never leaked into another protocol.
-		return remote, nil
+	u, err := url.Parse(remote)
+	if err != nil || u.Hostname() == "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return fmt.Errorf("repowiki: repository URL must be HTTP or HTTPS")
 	}
-	return scheme + "oauth2:" + token + "@" + strings.TrimPrefix(remote, scheme), nil
+	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("repowiki: repository URL must not contain credentials, a query or a fragment")
+	}
+	return nil
 }
 
-// Redact replaces every occurrence of secret in v's text form. Used on command
-// output and errors, which may echo the credentialed fetch URL.
-func Redact(v any, secret string) string {
+// Redact replaces every occurrence of each secret in v's text form. Used on
+// command output and errors, which may echo the credentialed fetch URL or the
+// generator's API key.
+func Redact(v any, secrets ...string) string {
 	var text string
 	switch typed := v.(type) {
 	case nil:
@@ -139,8 +220,10 @@ func Redact(v any, secret string) string {
 	default:
 		text = fmt.Sprint(v)
 	}
-	if s := strings.TrimSpace(secret); s != "" {
-		text = strings.ReplaceAll(text, s, "***")
+	for _, secret := range secrets {
+		if s := strings.TrimSpace(secret); s != "" {
+			text = strings.ReplaceAll(text, s, "***")
+		}
 	}
 	return text
 }

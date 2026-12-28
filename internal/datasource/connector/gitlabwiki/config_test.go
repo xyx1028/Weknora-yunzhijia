@@ -135,3 +135,30 @@ func TestFingerprintTracksGenerationInputs(t *testing.T) {
 		})
 	}
 }
+
+func TestParseConfigRejectsCommandLineInjection(t *testing.T) {
+	for name, settings := range map[string]map[string]interface{}{
+		"ref as git option": {
+			"project_id": "42", "ref": "--upload-pack=touch /tmp/pwned",
+		},
+		"ref with whitespace": {
+			"project_id": "42", "ref": "main --upload-pack=x",
+		},
+		"model as generator option": {
+			"project_id": "42", "ref": "main", "model_id": "--output=/etc",
+		},
+		"include as generator option": {
+			"project_id": "42", "ref": "main", "include_paths": "--output=/etc",
+		},
+		"exclude as generator option": {
+			"project_id": "42", "ref": "main", "exclude_paths": "--output=/etc",
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := ParseConfig(&types.DataSourceConfig{Settings: settings})
+			if !errors.Is(err, datasource.ErrInvalidConfig) {
+				t.Fatalf("ParseConfig error = %v, want ErrInvalidConfig", err)
+			}
+		})
+	}
+}

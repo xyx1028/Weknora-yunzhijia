@@ -351,6 +351,10 @@ export default {
     batchDownloadNoFiles: '選択した文書にダウンロードできる元ファイルがありません。',
     batchDownloadTooLarge: '選択したファイルの合計が512 MiBを超えています。件数を減らして分批ダウンロードしてください。',
     selectLoaded: '読み込み済みを選択',
+    selectAllDocuments: 'ナレッジベース内をすべて選択',
+    selectAllDocumentsHint: '現在の絞り込みに関係なく、サブフォルダーと未読み込みの文書を含むすべての文書を選択します。',
+    selectAllDocumentsSuccess: 'ナレッジベースの全 {count} 件を選択しました',
+    selectAllDocumentsFailed: 'すべての文書を選択できませんでした。再試行してください',
     confirmBatchDeleteDocument: '選択した{count}件のドキュメントを削除しますか？この操作は取り消せません。',
     deleteSubmitted: '削除リクエストを送信しました。完了までお待ちください。',
     assistantDeleted: 'アシスタントがこのナレッジベースを削除しました。',
@@ -478,6 +482,8 @@ export default {
     confirmReparse: '確定して再解析',
     reparseSource: '再解析するドキュメント',
     reparseHint: '前回の解析設定を引き継ぎます。ここで変更できます',
+    batchReparseCount: '{count} 件の文書を再構築',
+    batchReparseHint: 'ナレッジベースの既定値を初期設定とし、今回の設定を一覧のすべての文書に適用します。以前の処理設定を置き換え、確定後に既存チャンクを削除して再解析します。',
     manualCharCount: '{count}文字'
   },
   knowledgeStages: {
@@ -875,6 +881,7 @@ export default {
         'datasource.sync_started': 'データソースの同期を開始',
         'datasource.sync_completed': 'データソースの同期が完了',
         'datasource.sync_failed': 'データソースの同期に失敗',
+        'datasource.sync_canceled': 'データソースの同期を中止',
         'datasource.paused': 'データソースを一時停止',
         'datasource.resumed': 'データソースを再開',
         'kb.share_added': '共有を追加',
@@ -935,7 +942,8 @@ export default {
       asr: '音声',
       datasource: 'データソース',
       share: '共有',
-      activity: 'アクティビティ'
+      activity: 'アクティビティ',
+      repoPrompt: 'リポジトリ プロンプト'
     },
     errors: {
       vectorStoreBindingInvalid: '選択したベクトルストアは使用できません。別のストアを選択するか、システムのデフォルトを使用してください。',
@@ -1420,6 +1428,9 @@ export default {
       exportFailed: 'エクスポートに失敗しました'
     },
     models: {
+      repoWikiModelLabel: "ソースコード Wiki 生成モデル",
+      repoWikiModelDesc: "GitLab のコード解析、モジュール分類、Wiki 生成に使用します。未設定時は Wiki 合成モデル、次に要約モデルを使用します。変更は次回の同期から適用されます。",
+      repoWikiModelPlaceholder: "Wiki 合成モデルを使用",
       title: 'モデル設定',
       description: 'ナレッジベースに適したAIモデルを選択します',
       llmLabel: 'LLMモデル',
@@ -1617,6 +1628,38 @@ export default {
     }
   },
   kbSettings: {
+    repoWikiPrompt: {
+      title: 'リポジトリ Wiki プロンプト',
+      description: '内蔵のソースコネクタを使う代わりに、構造化されたプロンプトを手元のコーディング Agent にコピーしてリポジトリを解析させ、Markdown を生成します。その Markdown をこの知識ベースに取り込めば、WeKnora は Wiki と知識グラフの抽出だけを担当します。大規模リポジトリではオンライン解析よりはるかに高速です。',
+      flowStep1: '下のプロンプトをコピーします（解析対象のリポジトリ一覧と release ブランチは固定で組み込み済みです）。',
+      flowStep2: '対象リポジトリのあるワークスペースでコーディング Agent（Claude Code、Cursor、Codex など）を開き、プロンプトを貼り付けて実行します。',
+      flowStep3: 'Agent が生成した Markdown をこの知識ベースにアップロードし、Wiki とグラフの抽出完了を待ちます。',
+      flowStep4: 'Agent が返したメタデータをページ下部に貼り付けて「コミットを記録」を押すと、次回のプロンプトはそれを基に増分生成になります。',
+      flowStep5: '再インポートの前に、Agent が返した changed 一覧の旧バージョンを削除してください。WeKnora はファイル名ではなく内容で重複判定するため、書き直したドキュメントは旧版を置き換えません。',
+      docLanguageDefault: '日本語',
+      promptLabel: 'プロンプト',
+      promptChars: '{count} 文字',
+      copy: 'プロンプトをコピー',
+      handbackLabel: 'メタデータとバージョン記録',
+      handbackDesc: 'Agent が書き出した {file} をそのまま貼り付けてください（返答末尾の同期ブロックや WEKNORA_SYNC_COMMIT の行でも構いません）。リポジトリごとに今回のコミットを記録し、次にこのタブを開くとプロンプトがそれを引き継いで増分更新を要求します。',
+      handbackPlaceholder: '{file} の内容をすべて貼り付け',
+      handbackApply: 'コミットを記録',
+      handbackNotFound: 'コミットを検出できません',
+      handbackMatched: '{count} 件のリポジトリのコミットを検出しました',
+      promptModeSummary: '今回のプロンプト：増分 {incremental} リポジトリ・全量 {full} リポジトリ',
+      versionRunsLabel: 'バージョン記録',
+      versionRunsEmpty: 'まだ記録がないため、今回のプロンプトは全量生成です。',
+      versionRunTitle: '{time}・{count} リポジトリ',
+      versionRunLatest: '最新',
+      versionRunGenerated: 'メタデータ生成 {time}',
+      versionRunDelete: '削除',
+      versionRunCurrent: '現在の基準',
+      versionRunRepo: 'リポジトリ',
+      versionRunBranch: 'ブランチ',
+      versionRunCommit: 'コミット',
+      versionRunDocuments: '文書数',
+      versionRunChanged: '変更された文書'
+    },
     vectorStore: {
       title: 'ベクトルストア',
       description: 'このナレッジベースの書き込み先ベクトルストアを選択します。この紐づけは変更できません。既存のナレッジベースを別のストアへ移すには、新しいナレッジベースを作成してインデックスを再作成してください。',

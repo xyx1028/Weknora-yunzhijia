@@ -67,14 +67,28 @@ async function setup(t: TestContext, initialRows: Row[] = [row('doc')]) {
     return result.promise
   })
   let holdSubmission = false
-  const submissions: Array<{ kb: string; ids: string[]; result: ReturnType<typeof deferred<{ success: boolean }>> }> = []
-  const batchReparseKnowledge = t.mock.fn((kb: string, ids: string[]) => {
+  const submissions: Array<{ kb: string; ids: string[]; config: any; result: ReturnType<typeof deferred<{ success: boolean }>> }> = []
+  const batchReparseKnowledge = t.mock.fn((kb: string, ids: string[], config?: any) => {
     const result = deferred<{ success: boolean }>()
-    submissions.push({ kb, ids: [...ids], result })
+    submissions.push({ kb, ids: [...ids], config, result })
     if (!holdSubmission) result.resolve({ success: true })
     return result.promise
   })
   const messages = { success: t.mock.fn(), error: t.mock.fn(), warning: t.mock.fn(), info: t.mock.fn() }
+  const wholeKbPages: Array<{ kb: string; query: any }> = []
+  const wholeKbResponses: Array<ReturnType<typeof deferred<any>>> = []
+  let holdConfiguration = false
+  const configurations: Array<{ options: any; result: ReturnType<typeof deferred<any>> }> = []
+  const uploadConfirm = {
+    open(options: any) {
+      const result = deferred<any>()
+      configurations.push({ options, result })
+      if (!holdConfiguration) result.resolve({
+        mode: 'reparse', batchReparse: options.batchReparse, processConfig: {},
+      })
+      return result.promise
+    },
+  }
   const page = f.component(new URL('./KnowledgeBase.vue', import.meta.url), {
     'vue-router': { useRoute: () => route, useRouter: () => ({ replace() {} }) },
     'vue-i18n': { useI18n: () => ({ t: (key: string) => key }) },
@@ -88,7 +102,7 @@ async function setup(t: TestContext, initialRows: Row[] = [row('doc')]) {
       rawKnowledgeBases: [], async ensureKnowledgeBases() {},
     }) },
     '@/stores/editorResources': { useEditorResourcesStore: () => ({ parserEngines: [], async ensureParserEngines() {} }) },
-    '@/stores/uploadConfirm': { useUploadConfirmStore: () => ({}) },
+    '@/stores/uploadConfirm': { useUploadConfirmStore: () => uploadConfirm },
     '@/stores/uploadTasks': { useUploadTasksStore: () => ({}) },
     '@/hooks/useMarqueeSelect': { useMarqueeSelect: () => ({}) },
     '@/composables/useAssistantPageContext': { useAssistantPageContext() {} },
@@ -97,6 +111,12 @@ async function setup(t: TestContext, initialRows: Row[] = [row('doc')]) {
     '@/utils/knowledgeProcessingStall': stall, '@/api/wiki': {}, '@/api/knowledge-base': {},
     '@/api/knowledge-base/index': {
       batchQueryKnowledge, batchReparseKnowledge,
+      listKnowledgeFiles: (kb: string, query: any) => {
+        wholeKbPages.push({ kb, query })
+        const response = deferred<any>()
+        wholeKbResponses.push(response)
+        return response.promise
+      },
       listKnowledgeFolders: async () => ({ data: { folders: [{ path: 'other', name: 'other' }] } }),
       listKnowledgeTags: async () => ({ data: { data: [], total: 0 } }),
     },
@@ -120,12 +140,134 @@ async function setup(t: TestContext, initialRows: Row[] = [row('doc')]) {
   }
   return {
     ...f, ...page, route, hook, queries, submissions, messages, batchQueryKnowledge, batchReparseKnowledge,
+    wholeKbPages, wholeKbResponses,
+    configurations,
     submit, respond,
     setScope(kb: string, folder: string, data: Row[]) { scopes.set(kb + '/' + folder, data) },
     autoReply() { autoReply = true },
     holdSubmission() { holdSubmission = true },
+    holdConfiguration() { holdConfiguration = true },
   }
 }
+
+test('批量重建先展示解析配置，最终确认后才提交统一的知识图谱设置', async t => {
+  const f = await setup(t, [row('first'), row('second')])
+  f.holdConfiguration()
+  f.vm.selectedIds = new Set(['first', 'second'])
+  const operation = f.vm.confirmBatchReparse()
+  await flush()
+  assert.equal(f.configurations.length, 1)
+  assert.equal(f.submissions.length, 0, '打开配置窗口不能启动任何重建任务')
+  assert.equal(f.configurations[0].options.mode, 'reparse')
+  assert.deepEqual([...f.configurations[0].options.batchReparse].map(item => item.knowledgeId), ['first', 'second'])
+  const config = { graph_enabled: true, extract_config: { enabled: true, tags: ['调用'] }, summary_enabled: false }
+  f.configurations[0].result.resolve({
+    mode: 'reparse', batchReparse: f.configurations[0].options.batchReparse, processConfig: config,
+  })
+  await operation
+  assert.equal(f.submissions.length, 1)
+  assert.deepEqual(f.submissions[0].ids, ['first', 'second'])
+  assert.deepEqual(f.submissions[0].config, config)
+})
+
+test('关闭批量解析配置窗口保留选择和文档，且不提交重建', async t => {
+  const f = await setup(t, [row('doc')])
+  f.holdConfiguration()
+  f.vm.selectedIds = new Set(['doc'])
+  const operation = f.vm.confirmBatchReparse()
+  await flush()
+  f.configurations[0].result.reject(new Error('cancelled'))
+  await operation
+  assert.equal(f.submissions.length, 0)
+  assert.equal(f.vm.selectedIds.has('doc'), true)
+  assert.equal(f.hook.cardList.value[0].parse_status, 'completed')
+  assert.equal(f.vm.batchReparsing, false)
+  assert.equal(f.messages.error.mock.callCount(), 0)
+})
+
+test('配置期间切换知识库，确认旧窗口不能提交到新页面', async t => {
+  const f = await setup(t)
+  f.holdConfiguration()
+  f.vm.selectedIds = new Set(['doc'])
+  const operation = f.vm.confirmBatchReparse()
+  await flush()
+  f.route.params.kbId = 'other'
+  await flush()
+  f.configurations[0].result.resolve({ mode: 'reparse', batchReparse: [{ knowledgeId: 'doc' }], processConfig: {} })
+  await operation
+  assert.equal(f.submissions.length, 0)
+})
+
+test('整库全选包含未加载及其他目录的文档，并保留下载和标签需要的信息', async t => {
+  const f = await setup(t, [row('visible')])
+  f.vm.docSearchKeyword = 'current filter'
+  await flush()
+  const operation = f.vm.selectAllKnowledgeDocuments()
+  await flush()
+  assert.equal(f.vm.selectingAllDocuments, true)
+  assert.deepEqual(Object.keys(f.wholeKbPages[0].query).sort(), ['page', 'page_size', 'sort_by', 'sort_order'])
+  f.wholeKbResponses[0].resolve({ data: [{ ...row('visible'), type: 'file', file_path: '/a', tags: [{ id: 'tag' }] }], total: 2 })
+  await flush()
+  f.wholeKbResponses[1].resolve({ data: [{ ...row('hidden'), folder_path: 'nested/other', type: 'file', file_path: '/b', tags: [{ id: 'tag' }] }], total: 2 })
+  await operation
+  assert.equal(f.vm.selectedIds.size, 2)
+  assert.equal(f.vm.selectionItemsById.get('hidden').file_path, '/b')
+  assert.equal(f.vm.batchTagPreSelectedIds.includes('tag'), true)
+  assert.equal(f.vm.batchMode, true)
+  assert.equal(f.vm.selectingAllDocuments, false)
+  f.hook.cardList.value = [row('visible')]
+  await flush()
+  assert.equal(f.vm.selectedIds.has('hidden'), true, '刷新列表不能移除整库选择中的未显示文档')
+  await f.vm.confirmBatchReparse()
+  assert.deepEqual([...f.submissions[0].ids].sort(), ['hidden', 'visible'])
+})
+
+test('取消选择后，迟到的整库全选请求不能恢复选择', async t => {
+  const f = await setup(t)
+  const operation = f.vm.selectAllKnowledgeDocuments()
+  await flush()
+  f.vm.handleBatchCancel()
+  f.wholeKbResponses[0].resolve({ data: [row('late')], total: 1 })
+  await operation
+  assert.equal(f.vm.selectedIds.size, 0)
+  assert.equal(f.vm.batchMode, false)
+  assert.equal(f.vm.selectingAllDocuments, false)
+})
+
+test('切换目录或卸载页面会取消整库全选，不污染后续视图', async t => {
+  const f = await setup(t)
+  let operation = f.vm.selectAllKnowledgeDocuments()
+  await flush()
+  f.vm.selectedFolderPath = 'other'
+  await flush()
+  f.wholeKbResponses[0].resolve({ data: [row('late')], total: 1 })
+  await operation
+  assert.equal(f.vm.selectedIds.size, 0)
+  operation = f.vm.selectAllKnowledgeDocuments()
+  await flush()
+  f.close()
+  f.wholeKbResponses[1].resolve({ data: [row('unmounted')], total: 1 })
+  await operation
+  assert.equal(f.vm.selectedIds.size, 0)
+})
+
+test('切换知识库丢弃旧库全选结果，失败时保留先前选择', async t => {
+  const f = await setup(t)
+  let operation = f.vm.selectAllKnowledgeDocuments()
+  await flush()
+  f.route.params.kbId = 'other-kb'
+  await flush()
+  f.wholeKbResponses[0].resolve({ data: [row('old-kb')], total: 1 })
+  await operation
+  assert.equal(f.vm.selectedIds.size, 0)
+  f.vm.selectedIds = new Set(['previous'])
+  operation = f.vm.selectAllKnowledgeDocuments()
+  await flush()
+  f.wholeKbResponses[1].reject(new Error('offline'))
+  await operation
+  assert.equal(f.vm.selectedIds.has('previous'), true)
+  assert.equal(f.messages.error.mock.callCount(), 1)
+})
 
 test('批量重建保留已加载的文档、页码、总数和加载状态，不重载列表', async t => {
   const f = await setup(t, Array.from({ length: 100 }, (_, index) => row('doc-' + index)))

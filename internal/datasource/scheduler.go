@@ -38,8 +38,9 @@ func ValidateSyncSchedule(schedule string) error {
 // at the top of every hour regardless of when the process started). So multiple
 // instances will fire at the same moment. Dedup is handled by two layers:
 //
-//  1. HasRunningSync — if a previous sync is still running, skip (prevent overlap).
-//  2. asynq.TaskID  — deterministic ID per (dataSourceID, minute). Redis ensures
+//  1. SyncLogRepository.ClaimRunning atomically reserves the one running round
+//     for a data source across API/scheduler replicas.
+//  2. asynq.TaskID — deterministic ID per (dataSourceID, minute). Redis ensures
 //     only one task with a given ID is enqueued. Losers get ErrTaskIDConflict.
 type Scheduler struct {
 	cron         *cron.Cron
@@ -210,8 +211,13 @@ func (s *Scheduler) triggerSync(dataSourceID string, tenantID uint64) {
 		Status:       types.SyncLogStatusRunning,
 		StartedAt:    time.Now().UTC(),
 	}
-	if err := s.syncLogRepo.Create(ctx, syncLog); err != nil {
-		logger.Errorf(ctx, "[Scheduler] failed to create sync log for ds=%s: %v", dataSourceID, err)
+	_, claimed, claimErr := s.syncLogRepo.ClaimRunning(ctx, syncLog)
+	if claimErr != nil {
+		logger.Errorf(ctx, "[Scheduler] failed to claim sync slot for ds=%s: %v", dataSourceID, claimErr)
+		return
+	}
+	if !claimed {
+		logger.Infof(ctx, "[Scheduler] skipping sync for ds=%s (another replica claimed the slot)", dataSourceID)
 		return
 	}
 

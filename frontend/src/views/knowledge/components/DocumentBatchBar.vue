@@ -9,6 +9,7 @@ defineProps<{
   reparseLoading?: boolean;
   tagLoading?: boolean;
   downloadLoading?: boolean;
+  selectAllLoading?: boolean;
   canDownload?: boolean;
   canMutate?: boolean;
   // When true the bar stays visible even with 0 selections, so users can exit
@@ -27,6 +28,7 @@ const emit = defineEmits<{
   (e: 'moveToFolder', folderPath: string): void;
   (e: 'download'): void;
   (e: 'selectLoaded'): void;
+  (e: 'selectAllDocuments'): void;
 }>();
 
 const { t } = useI18n();
@@ -42,9 +44,17 @@ const folderPickerVisible = ref(false);
         <div class="batch-bar-left">
           <span class="batch-bar-count">{{ t('knowledgeBase.selectedCount', { count }) }}</span>
           <t-button variant="text" theme="default" size="small" class="batch-bar-clear"
-            :disabled="downloadLoading" @click="emit('selectLoaded')">
+            :disabled="selectAllLoading || deleteLoading || reparseLoading || tagLoading || downloadLoading" @click="emit('selectLoaded')">
             {{ t('knowledgeBase.selectLoaded') }}
           </t-button>
+          <t-tooltip :content="t('knowledgeBase.selectAllDocumentsHint')">
+            <t-button variant="text" theme="primary" size="small" class="batch-bar-clear"
+              :loading="selectAllLoading"
+              :disabled="deleteLoading || reparseLoading || tagLoading || downloadLoading"
+              @click="emit('selectAllDocuments')">
+              {{ t('knowledgeBase.selectAllDocuments') }}
+            </t-button>
+          </t-tooltip>
           <t-button variant="text" theme="default" size="small" class="batch-bar-clear"
             :disabled="downloadLoading" @click="emit('cancel')">
             {{ t('knowledgeBase.clearSelection') }}
@@ -55,7 +65,7 @@ const folderPickerVisible = ref(false);
           <t-tooltip v-if="canDownload" :content="t('knowledgeBase.batchDownloadHint')">
             <span class="batch-download-trigger">
               <t-button theme="primary" size="small" :loading="downloadLoading"
-                :disabled="count === 0 || count > 200 || deleteLoading || reparseLoading || tagLoading || downloadLoading"
+                :disabled="selectAllLoading || count === 0 || count > 200 || deleteLoading || reparseLoading || tagLoading || downloadLoading"
                 @click="emit('download')">
                 <template #icon><t-icon name="download" size="14px" /></template>
                 {{ t(downloadLoading ? 'knowledgeBase.batchDownloading' : 'knowledgeBase.batchDownload') }}
@@ -63,18 +73,15 @@ const folderPickerVisible = ref(false);
             </span>
           </t-tooltip>
 
-          <t-popconfirm v-if="canMutate" theme="warning" :content="t('knowledgeBase.confirmBatchReparseDocument', { count })"
-            :confirm-btn="{ content: t('knowledgeBase.confirmBatchReparse'), theme: 'warning' }"
-            :cancel-btn="{ content: t('common.cancel') }" placement="top" @confirm="emit('reparse')">
-            <t-button theme="default" variant="outline" size="small"
-              :disabled="count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading" :loading="reparseLoading" @click.stop>
-              <template #icon><t-icon name="refresh" size="14px" /></template>
-              {{ t('knowledgeBase.rebuildDocument') }}
-            </t-button>
-          </t-popconfirm>
+          <t-button v-if="canMutate" theme="default" variant="outline" size="small"
+            :disabled="selectAllLoading || count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading"
+            :loading="reparseLoading" @click.stop="emit('reparse')">
+            <template #icon><t-icon name="refresh" size="14px" /></template>
+            {{ t('knowledgeBase.rebuildDocument') }}
+          </t-button>
 
           <t-button v-if="canMutate" theme="default" variant="outline" size="small"
-            :disabled="count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading" :loading="tagLoading"
+            :disabled="selectAllLoading || count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading" :loading="tagLoading"
             @click="emit('batchTag')">
             <template #icon><t-icon name="tag" size="14px" /></template>
             {{ t('knowledgeBase.batchTag') }}
@@ -83,7 +90,7 @@ const folderPickerVisible = ref(false);
           <t-popup v-if="canMutate && showMoveToFolder" v-model:visible="folderPickerVisible" trigger="click"
             placement="top" overlay-class-name="card-more" destroy-on-close>
             <t-button theme="default" variant="outline" size="small"
-              :disabled="count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading">
+              :disabled="selectAllLoading || count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading">
               <template #icon><t-icon name="folder" size="14px" /></template>
               {{ t('knowledgeBase.moveToFolder.action') }}
             </t-button>
@@ -99,7 +106,7 @@ const folderPickerVisible = ref(false);
             :confirm-btn="{ content: t('knowledgeBase.confirmDelete'), theme: 'danger' }"
             :cancel-btn="{ content: t('common.cancel') }" placement="top" @confirm="emit('delete')">
             <t-button theme="danger" variant="outline" size="small"
-              :disabled="count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading" :loading="deleteLoading" @click.stop>
+              :disabled="selectAllLoading || count === 0 || deleteLoading || reparseLoading || tagLoading || downloadLoading" :loading="deleteLoading" @click.stop>
               <template #icon><t-icon name="delete" size="14px" /></template>
               {{ t('knowledgeBase.batchDelete') }}
             </t-button>
@@ -136,7 +143,7 @@ const folderPickerVisible = ref(false);
 
 .batch-bar-left {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 4px;
   min-width: 0;

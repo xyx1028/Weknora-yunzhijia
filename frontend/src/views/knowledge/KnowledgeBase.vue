@@ -36,12 +36,14 @@ import {
   getKnowledgeSpans,
   getKnowledgeDetails,
   listKnowledgeFolders,
+  listKnowledgeFiles,
   moveKnowledgeToFolder,
   renameKnowledgeFolder,
   downKnowledgeDetails,
   type KnowledgeFolderTree,
 } from "@/api/knowledge-base/index";
 import { isBatchDownloadableKnowledge } from './knowledgeDownloadFileName';
+import { collectKnowledgeDocuments } from './knowledgeDocumentSelection';
 import { waitForKnowledgeDeletion } from '@/utils/knowledgeDeletion';
 import { knowledgeSpansPayloadHasTrace } from '@/utils/knowledgeTrace';
 import FAQEntryManager from './components/FAQEntryManager.vue';
@@ -493,6 +495,16 @@ watch(viewMode, (v) => {
 // Multi-select state — shared between grid and list views.
 // Vue 3.5 tracks Set#add/delete natively, so direct mutation is reactive.
 const selectedIds = ref<Set<string>>(new Set());
+const selectedDocumentCache = ref(new Map<string, KnowledgeCard>());
+const selectingAllDocuments = ref(false);
+let selectAllDocumentsController: AbortController | undefined;
+const selectionItemsById = computed(() => {
+  const items = new Map(selectedDocumentCache.value);
+  for (const item of cardList.value || []) {
+    items.set(item.id, { ...items.get(item.id), ...item });
+  }
+  return items;
+});
 const selectedDocumentAssistantActions = computed(() => {
   const scope = { kb: kbId.value, ids: JSON.stringify([...selectedIds.value]) };
   return [
@@ -517,7 +529,7 @@ const MAX_BATCH_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const handleBatchDownload = async () => {
   if (batchDownloading.value || batchDeleting.value || batchReparsing.value || batchTagging.value || selectedIds.value.size === 0) return;
   const selected = Array.from(selectedIds.value);
-  const itemsById = new Map((cardList.value || []).map((item) => [item.id, item]));
+  const itemsById = selectionItemsById.value;
   const ids = selected.filter((id) => isBatchDownloadableKnowledge(itemsById.get(id)));
   const skipped = selected.length - ids.length;
   if (ids.length === 0) {
@@ -574,7 +586,7 @@ const batchTagPreSelectedIds = computed(() => {
   const ids = Array.from(selectedIds.value);
   if (ids.length === 0) return [];
   const cards = ids
-    .map((id) => cardList.value.find((c) => c.id === id))
+    .map((id) => selectionItemsById.value.get(id))
     .filter((c): c is KnowledgeCard => Boolean(c));
   if (cards.length === 0) return [];
   const firstTagIds = new Set((cards[0].tags || []).map((t) => t.id));
@@ -633,9 +645,10 @@ const resetStatusPolling = () => {
 
 const confirmBatchReparse = async () => {
   if (batchReparsing.value || batchDeleting.value || batchDownloading.value || selectedIds.value.size === 0) return;
+  if (!kbInfo.value) return;
   const allIds = Array.from(selectedIds.value);
   const ids = allIds.filter((id) => {
-    const item = cardList.value.find((c) => c.id === id);
+    const item = selectionItemsById.value.get(id);
     return !item || !isParseInFlight(item.parse_status);
   });
   const skipped = allIds.length - ids.length;
@@ -650,7 +663,26 @@ const confirmBatchReparse = async () => {
   const targetKbId = kbId.value;
   batchReparsing.value = true;
   try {
-    const res: any = await batchReparseKnowledge(targetKbId, ids);
+    let confirmation: UploadConfirmResult;
+    try {
+      confirmation = await uploadConfirmStore.open({
+        mode: 'reparse',
+        kbInfo: kbInfo.value,
+        batchReparse: ids.map(knowledgeId => {
+          const item = selectionItemsById.value.get(knowledgeId);
+          return {
+            knowledgeId,
+            fileName: item?.original_file_name || item?.file_name || item?.title || knowledgeId,
+            fileType: item?.file_type || '',
+          };
+        }),
+      });
+    } catch {
+      return; // Closing the configuration dialog must not submit any work.
+    }
+    if (statusPollingDisposed || submissionGeneration !== statusPollGeneration
+      || confirmation.mode !== 'reparse' || !confirmation.batchReparse?.length) return;
+    const res: any = await batchReparseKnowledge(targetKbId, ids, confirmation.processConfig);
     if (statusPollingDisposed || submissionGeneration !== statusPollGeneration) return;
     if (res?.success) {
       MessagePlugin.success(t('knowledgeBase.batchReparseSuccess', { count: ids.length }));
@@ -1474,6 +1506,8 @@ type KnowledgeCard = {
   summary_status?: string;
   description?: string;
   file_name?: string;
+  file_path?: string;
+  file_size?: number | string;
   original_file_name?: string;
   display_name?: string;
   title?: string;
@@ -2157,6 +2191,7 @@ const syncDocumentSummaryState = (state: { id?: string; summary_status?: string;
 };
 
 const toggleSelectRow = (id: string, checked: boolean, shiftKey?: boolean) => {
+  if (selectingAllDocuments.value) return;
   const items = cardList.value || [];
   const idx = items.findIndex((i: KnowledgeCard) => i.id === id);
   if (shiftKey && lastSelectedIndex >= 0 && idx >= 0) {
@@ -2180,6 +2215,7 @@ const onCardGridCheckboxChange = (id: string, checked: boolean, ctx?: { e?: Even
 };
 
 const toggleSelectAll = (checked: boolean) => {
+  if (selectingAllDocuments.value) return;
   if (checked) {
     for (const item of cardList.value || []) selectedIds.value.add(item.id);
   } else {
@@ -2188,9 +2224,48 @@ const toggleSelectAll = (checked: boolean) => {
 };
 
 const clearSelection = () => {
+  selectAllDocumentsController?.abort();
+  selectAllDocumentsController = undefined;
+  selectingAllDocuments.value = false;
   selectedIds.value.clear();
+  selectedDocumentCache.value.clear();
   lastSelectedIndex = -1;
 };
+
+const selectAllKnowledgeDocuments = async () => {
+  if (!kbId.value || selectingAllDocuments.value || batchDeleting.value || batchReparsing.value
+    || batchTagging.value || batchDownloading.value) return;
+  const targetKbId = kbId.value;
+  const controller = new AbortController();
+  selectAllDocumentsController = controller;
+  selectingAllDocuments.value = true;
+  try {
+    // Intentionally omit folder/search filters: this action selects the whole KB.
+    const documents = await collectKnowledgeDocuments<KnowledgeCard>(
+      (page, pageSize) => listKnowledgeFiles(targetKbId, {
+        page, page_size: pageSize, sort_by: 'created_at', sort_order: 'asc',
+      }, { signal: controller.signal }) as any,
+      controller.signal,
+    );
+    if (controller.signal.aborted || kbId.value !== targetKbId
+      || selectAllDocumentsController !== controller) return;
+    selectedDocumentCache.value = new Map(documents.map(item => [item.id, item]));
+    selectedIds.value = new Set(documents.map(item => item.id));
+    lastSelectedIndex = -1;
+    batchMode.value = true;
+    MessagePlugin.success(t('knowledgeBase.selectAllDocumentsSuccess', { count: documents.length }));
+  } catch (error) {
+    if (!controller.signal.aborted && selectAllDocumentsController === controller) {
+      MessagePlugin.error(t('knowledgeBase.selectAllDocumentsFailed'));
+    }
+  } finally {
+    if (selectAllDocumentsController === controller) {
+      selectAllDocumentsController = undefined;
+      selectingAllDocuments.value = false;
+    }
+  }
+};
+onUnmounted(() => selectAllDocumentsController?.abort());
 
 // Batch (multi-select) mode mirrors the session list's "批量管理" UX: while off,
 // no checkbox is rendered so the title doesn't jitter on hover; while on,
@@ -2231,7 +2306,8 @@ const {
   itemSelector: '.knowledge-card[data-select-id], .doc-list-row[data-select-id]',
   selectedIds,
   getItemId: (el) => el.dataset.selectId || null,
-  enabled: computed(() => (canEdit.value || canDownloadKnowledge.value) && !isFAQ.value && cardList.value.length > 0),
+  enabled: computed(() => (canEdit.value || canDownloadKnowledge.value) && !isFAQ.value
+    && !selectingAllDocuments.value && cardList.value.length > 0),
   onSelectionStart: () => {
     batchMode.value = true;
   },
@@ -2429,7 +2505,7 @@ const handleListAction = (
 
 // Clear selection on filter/tag/kb change to avoid acting on hidden items.
 watch(
-  [selectedTagIds, docSearchKeyword, selectedFileType, selectedParseStatus, selectedSource, updatedTimeRange, kbId],
+  [selectedTagIds, docSearchKeyword, selectedFileType, selectedParseStatus, selectedSource, updatedTimeRange, kbId, selectedFolderPath],
   () => {
     clearSelection();
   },
@@ -2446,6 +2522,8 @@ watch(cardList, () => {
     moreIndex.value = -1;
   }
   if (selectedIds.value.size === 0) return;
+  // Whole-KB selections deliberately include documents outside the loaded list.
+  if (selectedDocumentCache.value.size > 0) return;
   const visible = new Set(items.map((i: KnowledgeCard) => i.id));
   for (const id of selectedIds.value) {
     if (!visible.has(id)) selectedIds.value.delete(id);
@@ -2644,7 +2722,7 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
                       </section>
                     </template>
                   </t-popup>
-                  <button v-if="viewMode === 'grid' && (canDownloadKnowledge || canMutateKnowledge) && cardList.length"
+                  <button v-if="(canDownloadKnowledge || canMutateKnowledge) && (cardList.length || (folderTree?.total_document_count ?? kbInfo?.knowledge_count ?? 0) > 0)"
                     type="button" class="doc-filter-toggle doc-batch-toggle" :class="{ active: batchMode }" :aria-pressed="batchMode"
                     :disabled="batchDeleting || batchReparsing || batchTagging || batchDownloading"
                     @click="toggleBatchMode">
@@ -2810,17 +2888,19 @@ const handleKBEditorSuccess = (kbIdValue: string) => {
               </div>
               <div class="doc-batch-bar-anchor" v-show="batchMode || selectedIds.size > 0">
                 <DocumentBatchBar :count="selectedIds.size" :delete-loading="batchDeleting"
+                  :select-all-loading="selectingAllDocuments"
                   :reparse-loading="batchReparsing" :tag-loading="batchTagging" :download-loading="batchDownloading"
                   :can-download="canDownloadKnowledge" :can-mutate="canMutateKnowledge"
                   :visible="batchMode || selectedIds.size > 0"
                   :show-move-to-folder="canEdit" :folder-options="folderOptions"
                   @cancel="handleBatchCancel" @delete="confirmBatchDelete" @reparse="confirmBatchReparse"
                   @batch-tag="handleBatchTag" @download="handleBatchDownload" @select-loaded="toggleSelectAll(true)"
+                  @select-all-documents="selectAllKnowledgeDocuments"
                   @move-to-folder="(path: string) => moveKnowledgeIntoFolder(Array.from(selectedIds), path)">
                   <template #assistant>
                     <AssistantActionsButton v-if="selectedIds.size" :label="$t('assistant.actions.processSelected')"
                       :actions="selectedDocumentAssistantActions"
-                      :disabled="batchDeleting || batchReparsing || batchTagging || batchDownloading" />
+                      :disabled="selectingAllDocuments || batchDeleting || batchReparsing || batchTagging || batchDownloading" />
                   </template>
                 </DocumentBatchBar>
               </div>

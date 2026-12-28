@@ -26,10 +26,7 @@ import (
 // publishing a module-only wiki would silently drop the entry page.
 const OverviewFile = "overview.md"
 
-// ModuleTreeFile is the optional index the generator writes next to the
-// markdown files. When present it is authoritative for page order, titles and
-// the source files each page documents; when absent the reader falls back to
-// walking the directory.
+// ModuleTreeFile is the optional module index written alongside the Markdown.
 const ModuleTreeFile = "module_tree.json"
 
 // maxArtifactBytes bounds a single generated markdown file. Module pages are
@@ -73,9 +70,7 @@ type Artifacts struct {
 	Pages []Page
 }
 
-// moduleTree is the on-disk shape of module_tree.json. Only the fields the
-// publisher needs are read; unknown fields are ignored so a generator upgrade
-// that adds metadata does not break the import.
+// moduleTree holds the explicit page manifest supported by older outputs.
 type moduleTree struct {
 	Root    string             `json:"root"`
 	Modules []moduleTreeModule `json:"modules"`
@@ -86,6 +81,12 @@ type moduleTreeModule struct {
 	Title   string   `json:"title"`
 	Summary string   `json:"summary"`
 	Sources []string `json:"sources"`
+}
+
+// CodeWiki keys modules and their children by the Markdown filename stem.
+type codeWikiModule struct {
+	Components []string                  `json:"components"`
+	Children   map[string]codeWikiModule `json:"children"`
 }
 
 // LoadArtifacts reads and validates the generator output in dir.
@@ -105,23 +106,9 @@ func LoadArtifacts(dir string) (*Artifacts, error) {
 		return nil, fmt.Errorf("repowiki: output path %q is not a directory", dir)
 	}
 
-	tree, err := readModuleTree(root)
+	relPaths, meta, err := readModulePaths(root)
 	if err != nil {
 		return nil, err
-	}
-
-	var relPaths []string
-	meta := map[string]moduleTreeModule{}
-	if tree != nil {
-		relPaths, meta, err = treePaths(tree)
-		if err != nil {
-			return nil, err
-		}
-	} else {
-		relPaths, err = walkMarkdown(root)
-		if err != nil {
-			return nil, err
-		}
 	}
 
 	seen := map[string]bool{}
@@ -162,20 +149,88 @@ func LoadArtifacts(dir string) (*Artifacts, error) {
 	return &Artifacts{Pages: pages}, nil
 }
 
-// readModuleTree returns nil when the generator wrote no index.
-func readModuleTree(root string) (*moduleTree, error) {
-	data, err := os.ReadFile(filepath.Join(root, ModuleTreeFile))
+func readModulePaths(root string) ([]string, map[string]moduleTreeModule, error) {
+	manifest, err := resolveInside(root, ModuleTreeFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	data, err := readArtifact(manifest)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
+		paths, err := walkMarkdown(root)
+		return paths, nil, err
 	}
 	if err != nil {
-		return nil, fmt.Errorf("repowiki: read %s: %w", ModuleTreeFile, err)
+		return nil, nil, fmt.Errorf("repowiki: read %s: %w", ModuleTreeFile, err)
 	}
-	var tree moduleTree
-	if err := json.Unmarshal(data, &tree); err != nil {
-		return nil, fmt.Errorf("repowiki: parse %s: %w", ModuleTreeFile, err)
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(data), &entries); err != nil {
+		return nil, nil, fmt.Errorf("repowiki: parse %s: %w", ModuleTreeFile, err)
 	}
-	return &tree, nil
+	// A module can itself be named "root" or "modules". Only the value
+	// types identify the older manifest, which used a string and an array.
+	if strings.HasPrefix(string(entries["root"]), "\"") || strings.HasPrefix(string(entries["modules"]), "[") {
+		var tree moduleTree
+		if err := json.Unmarshal([]byte(data), &tree); err != nil {
+			return nil, nil, fmt.Errorf("repowiki: parse %s: %w", ModuleTreeFile, err)
+		}
+		return treePaths(&tree)
+	}
+	var tree map[string]codeWikiModule
+	if err := json.Unmarshal([]byte(data), &tree); err != nil {
+		return nil, nil, fmt.Errorf("repowiki: parse %s: %w", ModuleTreeFile, err)
+	}
+	paths, err := walkMarkdown(root)
+	if err != nil || len(tree) == 0 {
+		return paths, nil, err
+	}
+
+	available := make(map[string]bool, len(paths))
+	for _, rel := range paths {
+		available[rel] = true
+	}
+	if !available[OverviewFile] {
+		return nil, nil, ErrOverviewMissing
+	}
+	meta := map[string]moduleTreeModule{OverviewFile: {}}
+	if err := collectCodeWikiModules(tree, "", available, meta); err != nil {
+		return nil, nil, err
+	}
+	paths = paths[:0]
+	for rel := range meta {
+		paths = append(paths, rel)
+	}
+	return paths, meta, nil
+}
+
+func collectCodeWikiModules(tree map[string]codeWikiModule, folder string, available map[string]bool, meta map[string]moduleTreeModule) error {
+	for name, module := range tree {
+		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\") {
+			return fmt.Errorf("%w: invalid module name %q", ErrArtifactEscape, name)
+		}
+		rel := path.Join(folder, name+".md")
+		if !available[rel] {
+			// CodeWiki also supports a flat layout with the same module names.
+			if flat := name + ".md"; available[flat] {
+				rel = flat
+			} else {
+				return fmt.Errorf("repowiki: CodeWiki did not write module page %q", rel)
+			}
+		}
+		if _, exists := meta[rel]; exists {
+			return fmt.Errorf("repowiki: duplicate module page %q", rel)
+		}
+		entry := moduleTreeModule{Path: rel}
+		for _, component := range module.Components {
+			if file, _, found := strings.Cut(component, "::"); found {
+				entry.Sources = append(entry.Sources, file)
+			}
+		}
+		meta[rel] = entry
+		if err := collectCodeWikiModules(module.Children, path.Join(folder, name), available, meta); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // treePaths expands module_tree.json into the publish list. The overview is
@@ -228,7 +283,7 @@ func walkMarkdown(root string) ([]string, error) {
 		}
 		name := d.Name()
 		if d.IsDir() {
-			if p != root && strings.HasPrefix(name, ".") {
+			if p != root && (strings.HasPrefix(name, ".") || p == filepath.Join(root, "temp")) {
 				return fs.SkipDir
 			}
 			return nil
@@ -291,6 +346,9 @@ func readArtifact(abs string) (string, error) {
 	info, err := os.Stat(abs)
 	if err != nil {
 		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("artifact is not a regular file")
 	}
 	if info.Size() > maxArtifactBytes {
 		return "", fmt.Errorf("file exceeds %d bytes", int64(maxArtifactBytes))

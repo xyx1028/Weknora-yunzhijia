@@ -65,6 +65,10 @@ type DataSourceService interface {
 	// ManualSync triggers an immediate sync for a data source
 	ManualSync(ctx context.Context, dsID string) (*types.SyncLog, error)
 
+	// CancelSync stops the currently running source-code Wiki sync while
+	// preserving the data source configuration and previously published pages.
+	CancelSync(ctx context.Context, dsID string) (*types.SyncLog, error)
+
 	// PauseDataSource pauses a data source's scheduled syncs
 	PauseDataSource(ctx context.Context, id string) error
 
@@ -113,13 +117,22 @@ type SyncLogRepository interface {
 	// Create inserts a new sync log entry
 	Create(ctx context.Context, log *types.SyncLog) error
 
+	// ClaimRunning atomically creates log when no round is running for its data
+	// source. Otherwise it returns that running log with claimed=false.
+	ClaimRunning(ctx context.Context, log *types.SyncLog) (existing *types.SyncLog, claimed bool, err error)
+
+	// ResumeRunning reclaims an earlier retrying log only if no newer log and
+	// no other running round owns its data source. It returns resumed=false
+	// when that retry has been superseded.
+	ResumeRunning(ctx context.Context, syncLogID string) (resumed bool, err error)
+
 	// FindByID retrieves a sync log by ID
 	FindByID(ctx context.Context, id string) (*types.SyncLog, error)
 
 	// FindByDataSource lists sync logs for a data source with pagination
 	FindByDataSource(ctx context.Context, dsID string, limit int, offset int) ([]*types.SyncLog, error)
 
-	// FindLatest retrieves the most recent sync log for a data source
+	// FindLatest returns the running sync, or the latest non-duplicate run.
 	FindLatest(ctx context.Context, dsID string) (*types.SyncLog, error)
 
 	// HasRunningSync checks if a data source has any sync currently in "running" status.
@@ -139,4 +152,15 @@ type SyncLogRepository interface {
 	// Failed logs of live sources are retained because they may be awaiting retry.
 	// defaultRetentionDays applies to missing sources and unset policies.
 	CleanupOldLogs(ctx context.Context, defaultRetentionDays int) error
+}
+
+// SyncLogCancellationRepository is the optional compare-and-set capability
+// used by a user-initiated sync cancellation. Keeping it separate preserves
+// compatibility with lightweight repositories that only need normal history
+// operations, while production storage can guarantee a completion never wins
+// a race after cancellation was accepted.
+type SyncLogCancellationRepository interface {
+	// CancelRunning marks this exact running log as canceled. It returns false
+	// when the log has already reached a terminal state.
+	CancelRunning(ctx context.Context, syncLogID string) (bool, error)
 }

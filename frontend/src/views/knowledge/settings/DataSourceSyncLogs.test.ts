@@ -79,7 +79,7 @@ test('DataSourceSyncLogs surfaces deleted_items with titles and external IDs acr
       if (name === '@/api/datasource') return { async getSyncLogs() { return { data: logs } } }
       return { default: {} }
     },
-    Date, Math, JSON,
+    Date, Math, JSON, setTimeout, clearTimeout,
   })
   const component = exports.default
   component.render = () => null
@@ -188,6 +188,8 @@ test('DataSourceSyncLogs exposes the source-code Wiki run detail of a gitlab_wik
   ]
 
   const props = reactive({ visible: false, dataSourceId: 'ds-repo-wiki', dataSourceName: 'harness-go 源码 Wiki' })
+  const timers = new Map<number, () => void>()
+  let timerID = 0
   const exports: any = {}
   runInNewContext(compiled, {
     exports,
@@ -198,6 +200,8 @@ test('DataSourceSyncLogs exposes the source-code Wiki run detail of a gitlab_wik
       return { default: {} }
     },
     Date, Math, JSON,
+    setTimeout(fn: () => void) { timers.set(++timerID, fn); return timerID },
+    clearTimeout(id: number) { timers.delete(id) },
   })
   const component = exports.default
   component.render = () => null
@@ -225,6 +229,21 @@ test('DataSourceSyncLogs exposes the source-code Wiki run detail of a gitlab_wik
 
     // A document sync has no such detail, so the section stays hidden.
     assert.equal(vm.repoWiki(vm.logs[1]), undefined)
+
+    logs[0].status = 'running'
+    await vm.fetchLogs(true, true)
+    assert.equal(timers.size, 1, 'running history refreshes automatically')
+    assert.equal(vm.loading, false, 'background refresh does not show a loading overlay')
+    logs[0].status = 'success'
+    const refresh = [...timers.values()][0]
+    refresh()
+    await flush()
+    assert.equal(timers.size, 0, 'polling stops once the task finishes')
+    logs[0].status = 'running'
+    await vm.fetchLogs(true, true)
+    props.visible = false
+    await flush()
+    assert.equal(timers.size, 0, 'closing history stops polling')
   } finally {
     app.unmount()
   }

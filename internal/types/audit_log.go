@@ -188,6 +188,7 @@ const (
 	AuditActionDataSourceSyncStarted   AuditAction = "datasource.sync_started"
 	AuditActionDataSourceSyncCompleted AuditAction = "datasource.sync_completed"
 	AuditActionDataSourceSyncFailed    AuditAction = "datasource.sync_failed"
+	AuditActionDataSourceSyncCanceled  AuditAction = "datasource.sync_canceled"
 	AuditActionDataSourcePaused        AuditAction = "datasource.paused"
 	AuditActionDataSourceResumed       AuditAction = "datasource.resumed"
 

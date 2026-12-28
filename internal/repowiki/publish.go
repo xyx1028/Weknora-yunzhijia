@@ -22,6 +22,10 @@ const maxPublishErrorSamples = 100
 // published a page and from which commit.
 const MetadataKey = "repo_wiki"
 
+// ErrSlugCollision means two generated documents resolve to the same wiki
+// page address, so publishing them would drop one of the two bodies.
+var ErrSlugCollision = errors.New("repowiki: two generated documents map to the same wiki page")
+
 // WikiWriter is the subset of the wiki page service the publisher needs.
 // interfaces.WikiPageService satisfies it; keeping the dependency narrow is
 // what lets the publish rules be tested without a database.
@@ -77,8 +81,19 @@ type PublishRequest struct {
 	SourceExists func(relPath string) bool
 	// SourceHeading titles the appended "view source" section.
 	SourceHeading string
+	// KeepsStoredPage classifies a write error the wiki rejected on purpose,
+	// keeping its stored body (the row guard refuses a rewrite that drops
+	// table rows). Such a page is recorded as a conflict rather than retried:
+	// the generator would produce the same body next round, so a retry would
+	// fail identically and hold the publish cursor back forever. Nil treats
+	// every write error as retryable.
+	KeepsStoredPage func(error) bool
+	// EnsureActive is a durable cancellation/ownership fence. It runs before
+	// every publish write; an error aborts the pass without writing later pages.
+	EnsureActive func(context.Context) error
 	// Now supplies the publish timestamp; nil uses time.Now.
-	Now func() time.Time
+	Now      func() time.Time
+	Progress func(processed, published, total int)
 }
 
 // PublishOutcome counts what the pass did, per the design's sync record.
@@ -114,6 +129,12 @@ func Publish(ctx context.Context, w WikiWriter, req PublishRequest) (*PublishOut
 	if strings.TrimSpace(req.KnowledgeBaseID) == "" || strings.TrimSpace(req.DataSourceID) == "" {
 		return nil, errors.New("repowiki: knowledge base and data source are required")
 	}
+	if err := req.ensureActive(ctx); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	folderID, _, err := w.FindOrCreateFolderPath(ctx, req.KnowledgeBaseID, req.TenantID, req.FolderPath)
 	if err != nil {
@@ -124,8 +145,19 @@ func Publish(ctx context.Context, w WikiWriter, req PublishRequest) (*PublishOut
 	// later in this pass, so every slug has to be known before any body is
 	// rewritten (design §4).
 	slugByPath := make(map[string]string, len(req.Artifacts.Pages))
+	pathBySlug := make(map[string]string, len(req.Artifacts.Pages))
 	for _, page := range req.Artifacts.Pages {
-		slugByPath[page.RelPath] = PageSlug(req.DataSourceID, page.RelPath)
+		slug := PageSlug(req.DataSourceID, page.RelPath)
+		// Two document paths that slugify to one address would publish as one
+		// page, the second body silently replacing the first. Refuse the pass
+		// instead: nothing is written, the published wiki keeps its previous
+		// state and the sync record names both paths.
+		if other, dup := pathBySlug[slug]; dup {
+			return nil, fmt.Errorf("%w: %q and %q both map to page %q",
+				ErrSlugCollision, other, page.RelPath, slug)
+		}
+		pathBySlug[slug] = page.RelPath
+		slugByPath[page.RelPath] = slug
 	}
 
 	now := time.Now
@@ -134,10 +166,22 @@ func Publish(ctx context.Context, w WikiWriter, req PublishRequest) (*PublishOut
 	}
 	outcome := &PublishOutcome{}
 	for _, page := range req.Artifacts.Pages {
+		if err := req.ensureActive(ctx); err != nil {
+			return outcome, err
+		}
+		if err := ctx.Err(); err != nil {
+			return outcome, err
+		}
 		slug := slugByPath[page.RelPath]
 		outcome.Slugs = append(outcome.Slugs, slug)
 		content := req.renderPage(page, slugByPath)
 		if err := req.publishPage(ctx, w, page, slug, folderID, content, now(), outcome); err != nil {
+			if activeErr := req.ensureActive(ctx); activeErr != nil {
+				return outcome, activeErr
+			}
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return outcome, ctxErr
+			}
 			outcome.Pending = append(outcome.Pending, slug)
 			if len(outcome.Errors) < maxPublishErrorSamples {
 				outcome.Errors = append(outcome.Errors, types.SyncItemError{
@@ -147,10 +191,20 @@ func Publish(ctx context.Context, w WikiWriter, req PublishRequest) (*PublishOut
 				})
 			}
 		}
+		if req.Progress != nil {
+			req.Progress(len(outcome.Slugs), outcome.Created+outcome.Updated, len(req.Artifacts.Pages))
+		}
 	}
 	sort.Strings(outcome.Pending)
 	sort.Strings(outcome.Conflicts)
 	return outcome, nil
+}
+
+func (req PublishRequest) ensureActive(ctx context.Context) error {
+	if req.EnsureActive == nil {
+		return nil
+	}
+	return req.EnsureActive(ctx)
 }
 
 // renderPage rewrites the generated markdown for storage: relative document
@@ -232,6 +286,9 @@ func (req PublishRequest) publishPage(
 			FolderID:        folderID,
 			PageMetadata:    metaJSON,
 		}
+		if err := req.ensureActive(ctx); err != nil {
+			return err
+		}
 		if _, err := w.CreatePage(ctx, created); err != nil {
 			return fmt.Errorf("create page %s: %w", slug, err)
 		}
@@ -286,10 +343,26 @@ func (req PublishRequest) publishPage(
 	}
 	// Re-check the stored row at write time: a concurrent edit between the
 	// read above and this write must lose to the human, not to the generator.
+	if err := req.ensureActive(ctx); err != nil {
+		return err
+	}
 	writeCtx := types.WithWikiPageWriteSnapshot(ctx, existing)
 	if _, err := w.UpdatePage(writeCtx, update); err != nil {
 		if errors.Is(err, apprepo.ErrWikiPageConflict) {
 			outcome.Conflicts = append(outcome.Conflicts, slug)
+			return nil
+		}
+		if req.KeepsStoredPage != nil && req.KeepsStoredPage(err) {
+			// The wiki kept its stored body on purpose. Report it like a
+			// manual-edit conflict so the round can still finish.
+			outcome.Conflicts = append(outcome.Conflicts, slug)
+			if len(outcome.Errors) < maxPublishErrorSamples {
+				outcome.Errors = append(outcome.Errors, types.SyncItemError{
+					Title:   page.Title,
+					Code:    "repo_wiki_page_write_refused",
+					Message: err.Error(),
+				})
+			}
 			return nil
 		}
 		return fmt.Errorf("update page %s: %w", slug, err)

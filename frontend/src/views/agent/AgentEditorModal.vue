@@ -1585,6 +1585,15 @@
                     </div>
                   </t-option>
                 </t-option-group>
+                <t-option-group v-if="missingKbOptions.length"
+                  :label="$t('agent.editor.removedKnowledgeBases')">
+                  <t-option v-for="kb in missingKbOptions" :key="kb.value" :value="kb.value"
+                    :label="kb.label">
+                    <div class="kb-option-item">
+                      <span class="kb-option-label">{{ kb.label }}</span>
+                    </div>
+                  </t-option>
+                </t-option-group>
               </t-select>
             </div>
           </div>
@@ -3472,6 +3481,20 @@ const filteredKbOptionsForPreset = computed(() => {
 });
 const filteredMyKbOptions = computed(() => filteredKbOptionsForPreset.value.filter(kb => !kb.shared));
 const filteredSharedKbOptions = computed(() => filteredKbOptionsForPreset.value.filter(kb => kb.shared));
+// A soft-deleted KB is absent from the selectable KB list, but older agent
+// configs can still reference its ID. Keep a temporary option for each stale
+// selected ID so TSelect can render a removable tag instead of a bare UUID.
+// Once removed from the selection, the option disappears and cannot be added again.
+const missingKbOptions = computed(() => {
+  const availableIds = new Set(kbOptions.value.map(kb => kb.value));
+  return (formData.value.config.knowledge_bases || [])
+    .filter((id: string) => !availableIds.has(id))
+    .map((id: string) => ({
+      value: id,
+      label: t('agent.editor.removedKnowledgeBaseOption', { id }),
+      shared: false,
+    }));
+});
 
 // 当前选中的 KB 中，有多少个在新预设 / 模式下会被禁用（用于保存前提示）。
 // quick-answer 模式下 preset 恒为 null，但 wiki-only KB 仍属"被禁用"，

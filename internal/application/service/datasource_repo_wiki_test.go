@@ -27,6 +27,44 @@ type repoWikiProcessHarness struct {
 	rounds int
 }
 
+type progressTestGenerator struct {
+	inner repowiki.Generator
+	check func()
+}
+
+func (g progressTestGenerator) Generate(ctx context.Context, req repowiki.GenerateRequest) error {
+	req.Progress(repowiki.GenerationProgress{Phase: "module_clustering"})
+	g.check()
+	if err := g.inner.Generate(ctx, req); err != nil {
+		return err
+	}
+	req.Progress(repowiki.GenerationProgress{Phase: "page_generation", GeneratedPages: 2})
+	return nil
+}
+
+func TestRepoWikiProgressIsSavedBeforePublishing(t *testing.T) {
+	h := newRepoWikiProcessHarness(t)
+	h.sync.svc.generator = progressTestGenerator{inner: h.sync.svc.generator, check: func() {
+		log := h.logs.logs["log-1"]
+		detail := repoWikiDetail(t, log)
+		if log.Status != types.SyncLogStatusRunning || detail.Progress.Phase != "module_clustering" {
+			t.Fatalf("live progress was not persisted: %+v", detail)
+		}
+		if len(h.sync.wiki.pages) != 0 {
+			t.Fatal("pages published before generation and validation")
+		}
+	}}
+	log, err := h.run(t, "manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := repoWikiDetail(t, log)
+	if detail.Progress == nil || detail.Progress.GeneratedPages != 2 || detail.Progress.PublishedPages != 2 ||
+		detail.Progress.ProcessedPages != 2 || detail.Progress.TotalPages != 2 || detail.Progress.Phase != "done" {
+		t.Fatalf("final progress mismatch: %+v", detail.Progress)
+	}
+}
+
 func newRepoWikiProcessHarness(t *testing.T) *repoWikiProcessHarness {
 	t.Helper()
 	inner := newRepoWikiHarness(t)
@@ -221,3 +259,31 @@ var errRepoWikiTestModel = &repoWikiTestError{"model rejected the request"}
 type repoWikiTestError struct{ message string }
 
 func (e *repoWikiTestError) Error() string { return e.message }
+
+func TestRepoWikiRetriesStayRunningUntilFinalFailure(t *testing.T) {
+	h := newRepoWikiProcessHarness(t)
+	h.sync.generator.err = errRepoWikiTestModel
+	log := &types.SyncLog{ID: "retry-log", DataSourceID: h.sync.ds.ID, TenantID: h.sync.ds.TenantID, Status: types.SyncLogStatusRunning, StartedAt: time.Now().UTC()}
+	h.logs.logs[log.ID] = log
+	payload, _ := json.Marshal(types.DataSourceSyncPayload{DataSourceID: h.sync.ds.ID, TenantID: h.sync.ds.TenantID, SyncLogID: log.ID, Trigger: "manual"})
+	task := asynq.NewTask(types.TypeDataSourceSync, payload)
+	for attempt := 0; attempt < 2; attempt++ {
+		ctx := types.WithTaskRetryMetadata(context.Background(), attempt, 2)
+		if err := h.svc.ProcessSync(ctx, task); err == nil {
+			t.Fatal("expected retryable failure")
+		}
+		current := h.logs.logs[log.ID]
+		if current.Status != types.SyncLogStatusRunning || current.FinishedAt != nil {
+			t.Fatalf("attempt prematurely ended: %+v", current)
+		}
+		if detail := repoWikiDetail(t, current); detail.Progress == nil || detail.Progress.Phase != "retry_wait" {
+			t.Fatalf("missing retry progress: %+v", detail)
+		}
+	}
+	if err := h.svc.ProcessSync(types.WithTaskRetryMetadata(context.Background(), 2, 2), task); err == nil {
+		t.Fatal("expected final failure")
+	}
+	if h.logs.logs[log.ID].Status != types.SyncLogStatusFailed || h.logs.logs[log.ID].FinishedAt == nil {
+		t.Fatal("final failure was not persisted")
+	}
+}

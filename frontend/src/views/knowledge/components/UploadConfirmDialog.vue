@@ -70,6 +70,16 @@
                     {{ t('uploadConfirm.manualCharCount', { count: manualCharCount }) }}
                   </p>
                 </div>
+                <div v-else-if="mode === 'reparse' && batchReparsePreview.length" class="manual-source-panel">
+                  <p class="manual-source-title">{{ t('uploadConfirm.batchReparseCount', { count: batchReparsePreview.length }) }}</p>
+                  <p class="manual-source-meta">{{ t('uploadConfirm.batchReparseHint') }}</p>
+                  <ul class="files-list">
+                    <li v-for="item in batchReparsePreview" :key="item.knowledgeId" class="file-item">
+                      <span class="file-icon-wrap"><t-icon name="file" class="file-icon" /></span>
+                      <span class="file-name" :title="item.fileName">{{ item.fileName || item.knowledgeId }}</span>
+                    </li>
+                  </ul>
+                </div>
                 <div v-else-if="mode === 'reparse' && reparsePreview" class="manual-source-panel">
                   <p class="manual-source-title" :title="reparsePreview.fileName">
                     {{ reparsePreview.fileName || t('uploadConfirm.reparseSource') }}
@@ -769,6 +779,7 @@ const props = withDefaults(defineProps<{
   tagIds?: string[]
   manualPreview?: UploadConfirmManualSource | null
   reparsePreview?: UploadConfirmReparseSource | null
+  batchReparsePreview?: UploadConfirmReparseSource[]
   tagId?: string
   acceptFileTypes?: string
   supportedFileTypes?: string[]
@@ -783,6 +794,7 @@ const props = withDefaults(defineProps<{
   tagIds: () => [],
   manualPreview: null,
   reparsePreview: null,
+  batchReparsePreview: () => [],
   acceptFileTypes: '',
   supportedFileTypes: () => [],
   targetFolder: '',
@@ -964,8 +976,12 @@ const batchFileExts = computed(() => {
     }
   }
   if (props.mode === 'reparse') {
-    const ext = (props.reparsePreview?.fileType || '').toLowerCase()
-    if (ext) set.add(ext)
+    const sources = props.batchReparsePreview.length
+      ? props.batchReparsePreview : props.reparsePreview ? [props.reparsePreview] : []
+    for (const source of sources) {
+      const ext = (source.fileType || source.fileName?.match(/\.([^.]+)$/)?.[1] || '').toLowerCase().replace(/^\./, '')
+      if (ext) set.add(ext)
+    }
   }
   for (const url of localUrls.value) {
     const ext = getExtFromUrl(url)
@@ -1029,7 +1045,9 @@ const isGraphDatabaseEnabled = computed(() => {
 })
 
 const isGraphSectionAvailable = computed(() => {
-  return isGraphDatabaseEnabled.value && uiState.value.graphEnabled
+  // Saved document overrides may disable extraction, but must not hide the
+  // settings needed to enable it again when the knowledge base supports it.
+  return isGraphDatabaseEnabled.value && !!props.kbInfo?.indexing_strategy?.graph_enabled
 })
 
 const showMultimodalModelError = computed(() => {
@@ -1664,6 +1682,12 @@ const handleConfirm = () => {
     })
   } else if (props.mode === 'reparse' && props.reparsePreview) {
     emit('confirm', { processConfig, mode: 'reparse', reparse: { ...props.reparsePreview } })
+  } else if (props.mode === 'reparse' && props.batchReparsePreview.length) {
+    emit('confirm', {
+      processConfig,
+      mode: 'reparse',
+      batchReparse: props.batchReparsePreview.map(item => ({ ...item })),
+    })
   } else {
     emit('confirm', {
       processConfig,

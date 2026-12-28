@@ -159,6 +159,27 @@ func (a *asynqTaskInspector) CancelTasksForKnowledgeBase(
 	return deleted, cancelled, nil
 }
 
+// CancelTasksForDataSourceSync removes or interrupts exactly one sync round.
+// Matching both the data source and sync-log IDs prevents a late cancel request
+// from touching a newer run for the same binding.
+func (a *asynqTaskInspector) CancelTasksForDataSourceSync(
+	ctx context.Context,
+	dataSourceID string,
+	syncLogID string,
+) (int, int, error) {
+	if a == nil || a.inspector == nil || dataSourceID == "" || syncLogID == "" {
+		return 0, 0, nil
+	}
+	deleted, cancelled := a.cancelMatchingTasks(ctx, func(taskType string, payload []byte) bool {
+		return matchesDataSourceSync(taskType, payload, dataSourceID, syncLogID)
+	})
+	logger.Infof(ctx,
+		"[TaskInspector] data_source=%s sync_log=%s cancel summary: deleted_from_queue=%d active_cancel_signaled=%d",
+		dataSourceID, syncLogID, deleted, cancelled,
+	)
+	return deleted, cancelled, nil
+}
+
 // matchesKnowledgeListDelete identifies a knowledge:list_delete task whose
 // batch payload covers knowledgeID. Delete tasks carry knowledge_ids (plural)
 // and are deliberately outside taskTypesForKnowledgeCancel, so they need
@@ -1074,6 +1095,21 @@ func (a *asynqTaskInspector) queueStateHasMatch(
 	}
 }
 
+// matchesDataSourceSync identifies exactly one queued datasource:sync payload.
+func matchesDataSourceSync(taskType string, payload []byte, dataSourceID, syncLogID string) bool {
+	if taskType != types.TypeDataSourceSync || dataSourceID == "" || syncLogID == "" {
+		return false
+	}
+	var probe struct {
+		DataSourceID string `json:"data_source_id"`
+		SyncLogID    string `json:"sync_log_id"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return false
+	}
+	return probe.DataSourceID == dataSourceID && probe.SyncLogID == syncLogID
+}
+
 // matchesKnowledge returns true when the task type is one we cancel
 // AND its payload references the target knowledge ID.
 func matchesKnowledge(taskType string, payload []byte, knowledgeID string) bool {
@@ -1149,6 +1185,14 @@ func NewNoopTaskInspector() interfaces.TaskInspector { return noopTaskInspector{
 
 func (noopTaskInspector) CancelTasksForKnowledge(
 	ctx context.Context, knowledgeID string,
+) (int, int, error) {
+	return 0, 0, nil
+}
+
+func (noopTaskInspector) CancelTasksForDataSourceSync(
+	context.Context,
+	string,
+	string,
 ) (int, int, error) {
 	return 0, 0, nil
 }

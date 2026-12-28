@@ -6,7 +6,6 @@ import {
   createDataSource,
   getDataSource,
   updateDataSource,
-  triggerSync,
   validateConnection,
   validateCredentials,
   listResources,
@@ -272,33 +271,76 @@ const driveFolderTokenError = ref('')
 const driveRootLoaded = ref(false)
 const isDriveConnector = (type: string) => type === 'feishu_drive' || type === 'lark_drive'
 const isGitLabConnector = (type: string) => type === 'gitlab'
-// GitLab 源码 Wiki：绑定一个项目与分支，生成的模块文档发布到知识库 Wiki,
-// 因此第二步收集的是分析范围而不是待同步的文件列表。
+// GitLab 源码 Wiki：一次填写多个仓库分支，每个仓库独立同步到同一知识库。
 const isGitLabWikiConnector = (type: string) => type === 'gitlab_wiki'
-const gitlabWikiLanguages = computed(() => [
-  { label: t('datasource.gitlabWiki.languageZh'), value: 'zh' },
-  { label: t('datasource.gitlabWiki.languageEn'), value: 'en' },
-])
-// 语言留空时后端按简体中文处理，这里显式展示默认值避免误解。
-const gitlabWikiLanguage = computed({
-  get: () => String(form.value.config.settings.language || 'zh'),
-  set: (language: string) => {
-    form.value.config.settings = { ...form.value.config.settings, language }
-  },
-})
 function validateGitLabWikiSettings(): boolean {
-  const settings = form.value.config.settings || {}
-  for (const [key, labelKey] of [
-    ['project_id', 'datasource.gitlabWiki.projectId'],
-    ['ref', 'datasource.gitlabWiki.ref'],
-  ] as const) {
-    if (!String(settings[key] || '').trim()) {
-      MessagePlugin.warning(`${t(labelKey)} ${t('datasource.isRequired')}`)
+  if (isEdit.value) {
+    return !!String(form.value.config.settings.project_id || '').trim() && !!String(form.value.config.settings.ref || '').trim()
+  }
+  if (wikiRepositories.value.length === 0) {
+    MessagePlugin.warning(t('datasource.gitlabWiki.repositoryRequired'))
+    return false
+  }
+  const baseURL = String(form.value.config.credentials.base_url || '').trim()
+  for (const repository of wikiRepositories.value) {
+    // Report the two failures separately: a user who pasted a clone URL and
+    // left the branch blank used to get one message blaming both fields.
+    if (!wikiProjectPath(repository.url, baseURL)) {
+      MessagePlugin.warning(t('datasource.gitlabWiki.repositoryInvalid', { server: wikiBaseOrigin(baseURL) || baseURL }))
+      return false
+    }
+    if (!repository.ref.trim()) {
+      MessagePlugin.warning(t('datasource.gitlabWiki.refRequired'))
       return false
     }
   }
+  const keys = wikiRepositories.value.map(repository => `${wikiProjectPath(repository.url, baseURL)}:${repository.ref.trim()}`)
+  if (new Set(keys).size !== keys.length) {
+    MessagePlugin.warning(t('datasource.gitlabWiki.repositoryDuplicate'))
+    return false
+  }
   return true
 }
+interface WikiRepositoryInput { url: string; ref: string }
+const wikiRepositories = ref<WikiRepositoryInput[]>([])
+function wikiProjectPath(raw: string, baseURL: string): string {
+  const base = wikiBaseURL(baseURL)
+  if (!base) return ''
+  try {
+    const repository = new URL(raw.trim())
+    if (repository.protocol !== 'http:' && repository.protocol !== 'https:') return ''
+    // Compare hosts, not origins. The fetch uses the clone URL the GitLab API
+    // reports, never this value, so the check only has to catch a URL pointing
+    // at a different GitLab instance; insisting on a matching scheme rejected
+    // the clone URL GitLab itself offers whenever the credential URL was typed
+    // with the other scheme (or, as the backend also allows, with none).
+    if (repository.host !== base.host || repository.username || repository.password || repository.search || repository.hash) return ''
+    const project = repository.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/, '')
+    return project.split('/').length >= 2 && project.split('/').every(part => !!part && part !== '.' && part !== '..') ? project : ''
+  } catch { return '' }
+}
+// The backend prepends https:// to a credential URL that carries no scheme
+// (gitlabwiki.newClient), so "git.example.com" passes the connection test. The
+// form has to read it the same way or the wizard dead-ends after that test.
+function wikiBaseURL(baseURL: string): URL | null {
+  const raw = baseURL.trim()
+  if (!raw) return null
+  try {
+    const base = new URL(raw.includes('://') ? raw : `https://${raw}`)
+    return base.protocol === 'http:' || base.protocol === 'https:' ? base : null
+  } catch { return null }
+}
+function wikiBaseOrigin(baseURL: string): string {
+  return wikiBaseURL(baseURL)?.origin || ''
+}
+// Show the expected shape against the server the user actually authenticated
+// against, so a mismatched host is visible before the form is submitted.
+const wikiRepositoryPlaceholder = computed(() => {
+  const origin = wikiBaseOrigin(String(form.value.config.credentials.base_url || '').trim())
+  return origin ? `${origin}/group/project.git` : t('datasource.gitlabWiki.repositoryUrlPlaceholder')
+})
+function addWikiRepository() { wikiRepositories.value.push({ url: '', ref: '' }) }
+function removeWikiRepository(index: number) { wikiRepositories.value.splice(index, 1) }
 // Feishu/Lark wiki + Drive connectors share the docx parse-mode setting.
 const isFeishuFamilyConnector = (type: string) =>
   type === 'feishu' || type === 'lark' || type === 'feishu_drive' || type === 'lark_drive'
@@ -642,6 +684,7 @@ const tempDsId = ref('')
 
 // Schedule presets
 const schedulePresets = computed(() => [
+  ...(isGitLabWikiConnector(form.value.type) ? [{ label: t('datasource.scheduleManual'), value: '' }] : []),
   { label: t('datasource.schedule30min'), value: '0 */30 * * * *' },
   { label: t('datasource.schedule1h'), value: '0 0 * * * *' },
   { label: t('datasource.schedule6h'), value: '0 0 */6 * * *' },
@@ -935,6 +978,7 @@ watch(visible, async (v) => {
   driveRootLoaded.value = false
   rssAuthHeaders.value = []
   gitlabProjects.value = []
+  wikiRepositories.value = []
 
   if (isEdit.value && props.dataSource) {
     // Reset edit/replace toggle every open so an aborted replace doesn't
@@ -1031,6 +1075,10 @@ watch(
 
 function selectType(def: ConnectorDef) {
   if (!def.available) return
+  if (!isEdit.value && form.value.type !== def.type) {
+    if (isGitLabWikiConnector(def.type)) form.value.sync_schedule = ''
+    else if (isGitLabWikiConnector(form.value.type)) form.value.sync_schedule = '0 0 */6 * * *'
+  }
   form.value.type = def.type
   form.value.name = t(`datasource.connector.${def.type}`)
   form.value.config.credentials = def.type === "confluence" ? { edition: "server" } : {}
@@ -1051,9 +1099,7 @@ function selectType(def: ConnectorDef) {
     form.value.config.settings = { ...form.value.config.settings, folder_mode: 'toc' }
   }
   if (isGitLabConnector(def.type)) addGitLabProject()
-  if (isGitLabWikiConnector(def.type)) {
-    form.value.config.settings = { language: 'zh', ...form.value.config.settings }
-  }
+  if (isGitLabWikiConnector(def.type)) wikiRepositories.value = [{ url: '', ref: '' }]
   rssAuthHeaders.value = []
   step.value = 1
 }
@@ -1484,6 +1530,11 @@ async function nextStep() {
     MessagePlugin.warning(t('datasource.nextcloud.selectionRequired'))
     return
   }
+  // Nothing left to configure once the repositories pass validation.
+  if (step.value === lastStep.value) {
+    await handleSubmit()
+    return
+  }
   step.value++
   if (step.value === 2) {
     // Drive connectors need a user-supplied folder_token before listing.
@@ -1496,8 +1547,7 @@ async function nextStep() {
       }
       return
     }
-    // Neither GitLab connector lists resources: the file connector collects
-    // project rows, the source-code Wiki collects one project and branch.
+    // Neither GitLab connector lists resources; both collect project rows here.
     if (isGitLabConnector(form.value.type) || isGitLabWikiConnector(form.value.type)) return
     loadResources()
   }
@@ -1553,6 +1603,12 @@ async function commitCredentialsIfNeeded(dsId: string): Promise<boolean> {
 // --- Final submit ---
 async function handleSubmit() {
   form.value.config.resource_ids = selectedResourceIds.value
+  if (isGitLabWikiConnector(form.value.type) && !isEdit.value) {
+    if (!validateGitLabWikiSettings()) return
+    const first = wikiRepositories.value[0]
+    const project = wikiProjectPath(first.url, String(form.value.config.credentials.base_url || ''))
+    form.value.config.settings = { project_id: project, project_path: project, ref: first.ref.trim() }
+  }
   submitting.value = true
   try {
     let dataSourceId = tempDsId.value
@@ -1572,6 +1628,32 @@ async function handleSubmit() {
         knowledge_base_id: props.kbId,
         status: 'active',
       } as any)
+    } else if (isGitLabWikiConnector(form.value.type)) {
+      const createdIds: string[] = []
+      try {
+        for (const repository of wikiRepositories.value) {
+          const project = wikiProjectPath(repository.url, String(form.value.config.credentials.base_url || ''))
+          const result = await createDataSource({
+            ...form.value,
+            name: `${form.value.name} · ${project.split('/').pop()} / ${repository.ref.trim()}`,
+            config: {
+              ...buildConfigPayload(),
+              settings: { project_id: project, project_path: project, ref: repository.ref.trim() },
+            },
+            knowledge_base_id: props.kbId,
+            status: 'active',
+          } as any)
+          createdIds.push((result?.data || result).id)
+        }
+      } catch (error) {
+        await Promise.allSettled(createdIds.map(id => deleteDataSource(id)))
+        throw error
+      }
+      MessagePlugin.success(t('datasource.createSuccess'))
+      emit('saved')
+      visible.value = false
+      submitting.value = false
+      return
     } else {
       const res = await createDataSource({
         ...form.value,
@@ -1587,12 +1669,7 @@ async function handleSubmit() {
     if (isEdit.value) {
       MessagePlugin.warning(t('datasource.updateSuccessSyncHint'))
     } else {
-      try {
-        await triggerSync(dataSourceId)
-        MessagePlugin.success(t('datasource.createAndSyncSuccess'))
-      } catch (e: any) {
-        MessagePlugin.warning(e?.message || e?.error || t('datasource.createButSyncFailed'))
-      }
+      MessagePlugin.success(t('datasource.createSuccess'))
     }
 
     emit('saved')
@@ -1612,10 +1689,12 @@ function handleClose() {
 }
 
 async function handleDrawerConfirm() {
+  // Steps 1 and 2 always go through nextStep: it owns the per-connector
+  // validation, and it submits directly when step 2 is the last step.
   if (step.value === 1 || step.value === 2) {
     await nextStep()
   } else if (step.value === 3) {
-    handleSubmit()
+    await handleSubmit()
   }
 }
 
@@ -1737,12 +1816,22 @@ function resourceRowState(id: string): CheckState {
   return selectedResourceIds.value.includes(id) ? 'checked' : 'unchecked'
 }
 
-const stepTitles = computed(() => [
-  t('datasource.step.selectType'),
-  t('datasource.step.credentials'),
-  t('datasource.step.resources'),
-  t('datasource.step.strategy'),
-])
+// The strategy step only configures the document ingest path (sync mode,
+// conflict strategy, sync deletions) plus the schedule. processRepoWikiSync
+// reads none of the three, so a new source-code Wiki binding is created without
+// that step: the schedule is edited afterwards and the run is started by hand.
+const skipsStrategyStep = computed(() => !isEdit.value && isGitLabWikiConnector(form.value.type))
+const lastStep = computed(() => (skipsStrategyStep.value ? 2 : 3))
+
+const stepTitles = computed(() => {
+  const titles = [
+    t('datasource.step.selectType'),
+    t('datasource.step.credentials'),
+    t('datasource.step.resources'),
+    t('datasource.step.strategy'),
+  ]
+  return skipsStrategyStep.value ? titles.slice(0, 3) : titles
+})
 
 const drawerTitle = computed(() =>
   isEdit.value ? t('datasource.editTitle') : t('datasource.createTitle'),
@@ -1751,8 +1840,8 @@ const drawerTitle = computed(() =>
 const drawerDescription = computed(() => stepTitles.value[step.value] ?? '')
 
 const drawerConfirmText = computed(() => {
-  if (step.value === 3) {
-    return isEdit.value ? t('datasource.save') : t('datasource.createAndSync')
+  if (step.value === lastStep.value) {
+    return t('datasource.save')
   }
   if (step.value >= 1) return t('datasource.next')
   return t('common.save')
@@ -2122,56 +2211,31 @@ const drawerConfirmText = computed(() => {
       <template v-if="isGitLabWikiConnector(form.type)">
         <h4 class="setting-drawer__section-title">{{ t('datasource.gitlabWiki.sectionTitle') }}</h4>
         <p class="ds-resource-hint">{{ t('datasource.gitlabWiki.sectionHint') }}</p>
-        <div class="form-item">
-          <label class="form-label required">{{ t('datasource.gitlabWiki.projectId') }}</label>
-          <t-input
-            v-model="form.config.settings.project_id"
-            :placeholder="t('datasource.gitlabWiki.projectIdPlaceholder')"
-          />
+        <template v-if="isEdit">
+          <div class="form-item">
+            <label class="form-label required">{{ t('datasource.gitlabWiki.projectId') }}</label>
+            <t-input v-model="form.config.settings.project_id" />
+          </div>
+          <div class="form-item">
+            <label class="form-label required">{{ t('datasource.gitlabWiki.ref') }}</label>
+            <t-input v-model="form.config.settings.ref" />
+          </div>
+        </template>
+        <div v-for="(repository, index) in isEdit ? [] : wikiRepositories" :key="index" class="gitlab-project-row">
+          <div class="form-item">
+            <label class="form-label required">{{ t('datasource.gitlabWiki.repositoryUrl') }}</label>
+            <t-input v-model="repository.url" :placeholder="wikiRepositoryPlaceholder" />
+          </div>
+          <div class="form-item">
+            <label class="form-label required">{{ t('datasource.gitlabWiki.ref') }}</label>
+            <t-input v-model="repository.ref" :placeholder="t('datasource.gitlabWiki.refPlaceholder')" />
+          </div>
+          <t-button v-if="!isEdit && wikiRepositories.length > 1" variant="text" @click="removeWikiRepository(index)">
+            {{ t('common.delete') }}
+          </t-button>
         </div>
-        <div class="form-item">
-          <label class="form-label required">{{ t('datasource.gitlabWiki.ref') }}</label>
-          <t-input
-            v-model="form.config.settings.ref"
-            :placeholder="t('datasource.gitlabWiki.refPlaceholder')"
-          />
-        </div>
-        <div class="form-item">
-          <label class="form-label">{{ t('datasource.gitlabWiki.wikiFolder') }}</label>
-          <t-input
-            v-model="form.config.settings.wiki_folder"
-            :placeholder="t('datasource.gitlabWiki.wikiFolderPlaceholder')"
-          />
-          <p class="form-desc">{{ t('datasource.gitlabWiki.wikiFolderHint') }}</p>
-        </div>
-        <div class="form-item">
-          <label class="form-label">{{ t('datasource.gitlabWiki.includePaths') }}</label>
-          <t-textarea
-            v-model="form.config.settings.include_paths"
-            :placeholder="t('datasource.gitlabWiki.includePathsPlaceholder')"
-            :autosize="{ minRows: 2, maxRows: 5 }"
-          />
-        </div>
-        <div class="form-item">
-          <label class="form-label">{{ t('datasource.gitlabWiki.excludePaths') }}</label>
-          <t-textarea
-            v-model="form.config.settings.exclude_paths"
-            :placeholder="t('datasource.gitlabWiki.excludePathsPlaceholder')"
-            :autosize="{ minRows: 2, maxRows: 5 }"
-          />
-        </div>
-        <div class="form-item">
-          <label class="form-label">{{ t('datasource.gitlabWiki.language') }}</label>
-          <t-select v-model="gitlabWikiLanguage" :options="gitlabWikiLanguages" />
-        </div>
-        <div class="form-item">
-          <label class="form-label">{{ t('datasource.gitlabWiki.model') }}</label>
-          <t-input
-            v-model="form.config.settings.model_id"
-            :placeholder="t('datasource.gitlabWiki.modelPlaceholder')"
-          />
-          <p class="form-desc">{{ t('datasource.gitlabWiki.modelHint') }}</p>
-        </div>
+        <t-button v-if="!isEdit" variant="outline" @click="addWikiRepository">{{ t('datasource.gitlabWiki.addRepository') }}</t-button>
+        <p class="ds-resource-hint">{{ t('datasource.gitlabWiki.rulesFromKnowledgeBase') }}</p>
       </template>
       <template v-else-if="isGitLabConnector(form.type)">
         <h4 class="setting-drawer__section-title">{{ t('datasource.gitlab.projects') }}</h4>
@@ -2420,9 +2484,12 @@ const drawerConfirmText = computed(() => {
         <t-select v-model="form.sync_schedule">
           <t-option v-for="p in schedulePresets" :key="p.value" :value="p.value" :label="p.label" />
         </t-select>
+        <p v-if="isGitLabWikiConnector(form.type)" class="form-desc">
+          {{ t('datasource.gitlabWiki.scheduleHint') }}
+        </p>
       </section>
 
-      <section class="setting-drawer__section">
+      <section v-if="!isGitLabWikiConnector(form.type)" class="setting-drawer__section">
         <h4 class="setting-drawer__section-title">{{ t('datasource.syncModeLabel') }}</h4>
         <div class="form-item form-item--flat">
           <div class="option-group" role="radiogroup" :aria-label="t('datasource.syncModeLabel')">

@@ -314,3 +314,24 @@ func TestCustomAgentSandboxConfigReferences(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"analysis-agent"}, names)
 }
+
+func TestKnowledgeBaseSourceWikiModelUsage(t *testing.T) {
+	db := setupModelUsageTestDB(t)
+	repo := NewKnowledgeBaseRepository(db)
+	kb := makeKB(nil)
+	kb.WikiConfig = &types.WikiConfig{RepoWikiModelID: "source-code-only"}
+	require.NoError(t, db.Create(kb).Error)
+	ctx := context.Background()
+	count, err := repo.CountByModelID(ctx, kb.TenantID, "source-code-only")
+	require.NoError(t, err)
+	require.Equal(t, int64(1), count)
+	usages, err := repo.ListModelUsages(ctx, kb.TenantID, "source-code-only")
+	require.NoError(t, err)
+	require.Len(t, usages, 1)
+	require.Equal(t, []types.ModelUsageBinding{types.ModelUsageBindingRepoWikiModel}, usages[0].Bindings)
+	kb.WikiConfig.RepoWikiModelID = ""
+	require.NoError(t, db.Save(kb).Error)
+	count, err = repo.CountByModelID(ctx, kb.TenantID, "source-code-only")
+	require.NoError(t, err)
+	require.Zero(t, count)
+}

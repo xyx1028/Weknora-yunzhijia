@@ -31,6 +31,13 @@ func NewFactory() im.AdapterFactory {
 		timeoutSeconds := positiveIntCredential(creds, "timeout_seconds", 10)
 
 		adapter := NewAdapter(sendMsgURL, secret, appID, appSecret, timeoutSeconds, allowedHostSuffix)
+		if value, ok := creds["max_message_bytes"]; ok && value != nil {
+			limit, err := strconv.Atoi(fmt.Sprint(value))
+			if err != nil || limit < minMaxMessageBytes || limit > maxMaxMessageBytes {
+				return nil, nil, fmt.Errorf("yunzhijia max_message_bytes must be an integer between %d and %d", minMaxMessageBytes, maxMaxMessageBytes)
+			}
+			adapter.maxMessageBytes = limit
+		}
 		if err := adapter.validateSendURL(); err != nil {
 			return nil, nil, err
 		}

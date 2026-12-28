@@ -356,6 +356,7 @@ export function createKnowledgeBase(data: {
   wiki_config?: {
     auto_generate?: boolean;
     synthesis_model_id?: string;
+    repo_wiki_model_id?: string;
     max_pages_per_ingest?: number;
     extraction_granularity?: 'focused' | 'standard' | 'exhaustive';
     content_instructions?: string;
@@ -389,6 +390,7 @@ export function updateKnowledgeBase(id: string, data: {
     wiki_config?: {
       auto_generate?: boolean;
       synthesis_model_id?: string;
+      repo_wiki_model_id?: string;
       max_pages_per_ingest?: number;
       extraction_granularity?: 'focused' | 'standard' | 'exhaustive';
       content_instructions?: string;

@@ -101,6 +101,18 @@ type KnowledgeBaseTaskCanceller interface {
 	) (deleted int, cancelled int, err error)
 }
 
+// DataSourceSyncTaskCanceller is the optional queue-cleanup capability for a
+// single data-source sync round. Implementations remove a pending task and
+// signal an active worker; the durable sync-log cancellation remains the
+// source of truth when a queue backend is unavailable.
+type DataSourceSyncTaskCanceller interface {
+	CancelTasksForDataSourceSync(
+		ctx context.Context,
+		dataSourceID string,
+		syncLogID string,
+	) (deleted int, cancelled int, err error)
+}
+
 // RuntimeTaskInspector is the optional operator surface implemented by queue
 // backends that retain inspectable task state. It is separate from
 // TaskInspector so Lite mode and light-weight tests do not need to implement

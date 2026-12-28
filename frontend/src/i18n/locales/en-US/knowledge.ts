@@ -351,6 +351,10 @@ export default {
     batchDownloadNoFiles: 'None of the selected documents have an original file to download.',
     batchDownloadTooLarge: 'Selected files total more than 512 MiB. Choose fewer documents and try again.',
     selectLoaded: 'Select loaded',
+    selectAllDocuments: 'Select all KB documents',
+    selectAllDocumentsHint: 'Select every document in this knowledge base, including subfolders and unloaded documents, regardless of current filters.',
+    selectAllDocumentsSuccess: 'Selected all {count} documents in the knowledge base',
+    selectAllDocumentsFailed: 'Could not select all knowledge base documents. Please retry.',
     confirmBatchDeleteDocument: 'Delete {count} selected documents? This action cannot be undone.',
     deleteSubmitted: 'Delete request submitted. Waiting for completion.',
     assistantDeleted: 'The assistant deleted this knowledge base.',
@@ -478,6 +482,8 @@ export default {
     confirmReparse: 'Confirm and reparse',
     reparseSource: 'Document to reparse',
     reparseHint: 'Reuses the last parse settings; adjust them here',
+    batchReparseCount: 'Rebuild {count} documents',
+    batchReparseHint: 'Start from knowledge base defaults. These settings apply to every listed document and replace its previous processing settings. Confirmation clears existing chunks and reparses the documents.',
     manualCharCount: '{count} characters'
   },
   knowledgeStages: {
@@ -875,6 +881,7 @@ export default {
         'datasource.sync_started': 'Data source sync started',
         'datasource.sync_completed': 'Data source sync completed',
         'datasource.sync_failed': 'Data source sync failed',
+        'datasource.sync_canceled': 'Data source sync canceled',
         'datasource.paused': 'Data source paused',
         'datasource.resumed': 'Data source resumed',
         'kb.share_added': 'Share added',
@@ -935,7 +942,8 @@ export default {
       asr: 'Audio',
       datasource: 'Data Sources',
       share: 'Sharing',
-      activity: 'Activity'
+      activity: 'Activity',
+      repoPrompt: 'Repo Prompt'
     },
     errors: {
       vectorStoreBindingInvalid: 'The selected vector store cannot be used. Choose a different store or use the system default.',
@@ -1420,6 +1428,9 @@ export default {
       exportFailed: 'Export failed'
     },
     models: {
+      repoWikiModelLabel: "Source-code Wiki model",
+      repoWikiModelDesc: "Used for GitLab source analysis, module clustering and Wiki generation. Defaults to the Wiki synthesis model, then the summary model. Changes apply to the next sync; the current task keeps its model.",
+      repoWikiModelPlaceholder: "Use Wiki synthesis model",
       title: 'Model Configuration',
       description: 'Select appropriate AI models for the knowledge base',
       llmLabel: 'LLM Model',
@@ -1617,6 +1628,38 @@ export default {
     }
   },
   kbSettings: {
+    repoWikiPrompt: {
+      title: 'Repository Wiki Prompt',
+      description: 'Instead of running the built-in source connector, copy a structured prompt into your own coding agent, let it scan the repository and write Markdown, then import that Markdown here so WeKnora only has to extract the wiki and the knowledge graph. For large repositories this is usually much faster than online analysis.',
+      flowStep1: 'Copy the prompt below; the repository list and the release branch are already baked into it.',
+      flowStep2: 'Open your coding agent (Claude Code, Cursor, Codex, ...) in the workspace holding those repositories, paste the prompt and run it.',
+      flowStep3: 'Upload the Markdown the agent produced to this knowledge base and wait for wiki and graph extraction.',
+      flowStep4: 'Paste the metadata the agent reported at the bottom of this page and click "Record commits"; the next prompt is built from it as an incremental run.',
+      flowStep5: 'Before importing again, delete the previous versions listed in the agent\'s changed list: WeKnora deduplicates by content, not by file name, so a rewritten document does not replace the old one.',
+      docLanguageDefault: 'English',
+      promptLabel: 'Prompt',
+      promptChars: '{count} characters',
+      copy: 'Copy prompt',
+      handbackLabel: 'Metadata and version record',
+      handbackDesc: 'Paste the whole {file} the agent wrote (the sync block or the WEKNORA_SYNC_COMMIT lines from its reply also work) to record this run\'s commit per repository. Next time you open this tab, the prompt carries it and asks for an incremental update.',
+      handbackPlaceholder: 'Paste the entire contents of {file}',
+      handbackApply: 'Record commits',
+      handbackNotFound: 'No commit detected',
+      handbackMatched: 'Detected commits for {count} repositories',
+      promptModeSummary: 'This prompt: {incremental} repositories incremental · {full} full',
+      versionRunsLabel: 'Version records',
+      versionRunsEmpty: 'Nothing recorded yet, so this prompt is a full run.',
+      versionRunTitle: '{time} · {count} repositories',
+      versionRunLatest: 'Latest',
+      versionRunGenerated: 'Metadata generated {time}',
+      versionRunDelete: 'Delete',
+      versionRunCurrent: 'Current base',
+      versionRunRepo: 'Repository',
+      versionRunBranch: 'Branch',
+      versionRunCommit: 'Commit',
+      versionRunDocuments: 'Docs',
+      versionRunChanged: 'Changed documents'
+    },
     vectorStore: {
       title: 'Vector Store',
       description: 'Choose which vector store this knowledge base writes to. The binding is permanent — to move an existing KB to a different store, create a new KB and re-index.',

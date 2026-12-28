@@ -149,6 +149,35 @@ func (r *processSyncSyncLogRepo) Create(_ context.Context, log *types.SyncLog) e
 	return nil
 }
 
+func (r *processSyncSyncLogRepo) ClaimRunning(_ context.Context, log *types.SyncLog) (*types.SyncLog, bool, error) {
+	for _, existing := range r.logs {
+		if existing.DataSourceID == log.DataSourceID && existing.Status == types.SyncLogStatusRunning {
+			return existing, false, nil
+		}
+	}
+	r.logs[log.ID] = log
+	return nil, true, nil
+}
+
+func (r *processSyncSyncLogRepo) ResumeRunning(_ context.Context, syncLogID string) (bool, error) {
+	log, ok := r.logs[syncLogID]
+	if !ok {
+		return false, datasource.ErrSyncLogNotFound
+	}
+	if log.Status == types.SyncLogStatusCanceled {
+		return false, datasource.ErrSyncCanceled
+	}
+	for id, existing := range r.logs {
+		if id != syncLogID && existing.DataSourceID == log.DataSourceID && existing.Status == types.SyncLogStatusRunning {
+			return false, nil
+		}
+	}
+	log.Status = types.SyncLogStatusRunning
+	log.FinishedAt = nil
+	log.ErrorMessage = ""
+	return true, nil
+}
+
 func (r *processSyncSyncLogRepo) FindByID(_ context.Context, id string) (*types.SyncLog, error) {
 	log, ok := r.logs[id]
 	if !ok {

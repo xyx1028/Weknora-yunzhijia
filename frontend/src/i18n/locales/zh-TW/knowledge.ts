@@ -77,6 +77,38 @@ export default {
     }
   },
   kbSettings: {
+    repoWikiPrompt: {
+      title: '程式碼倉庫 Wiki 提示詞',
+      description: '不經過內建的原始碼連接器，而是把一段結構化提示詞複製到你自己的編碼 Agent 裡掃描程式碼、產生 Markdown，再把 Markdown 匯入本知識庫，由 WeKnora 負責抽取 Wiki 與知識圖譜。大型倉庫通常比線上分析快很多。',
+      flowStep1: '複製下方提示詞（要分析的倉庫清單與 release 分支已固定寫在裡面）。',
+      flowStep2: '在這些倉庫所在的工作區開啟你的編碼 Agent（Claude Code、Cursor、Codex 等），貼上提示詞並執行。',
+      flowStep3: '把 Agent 產出的 Markdown 上傳到本知識庫，等待 Wiki 與知識圖譜抽取完成。',
+      flowStep4: '把 Agent 回傳的中繼資料貼到頁面底部並點「記錄提交號」，下一次的提示詞會自動基於它產生增量。',
+      flowStep5: '重新匯入前，先依 Agent 回傳的 changed 清單刪掉上一輪的舊文件：WeKnora 依內容去重、不認檔名，改寫過的文件不會覆蓋舊版本。',
+      docLanguageDefault: '繁體中文',
+      promptLabel: '提示詞',
+      promptChars: '{count} 個字元',
+      copy: '複製提示詞',
+      handbackLabel: '中繼資料與版本記錄',
+      handbackDesc: '把 Agent 寫出的 {file} 整份貼進來（也認結尾輸出的同步區塊或 WEKNORA_SYNC_COMMIT 行），依倉庫記錄本輪的提交號。下次開啟這個頁籤時，提示詞會自動帶上它並要求增量補充。',
+      handbackPlaceholder: '貼上 {file} 的全部內容',
+      handbackApply: '記錄提交號',
+      handbackNotFound: '沒有辨識到提交號',
+      handbackMatched: '已辨識 {count} 個倉庫的提交號',
+      promptModeSummary: '本次提示詞：{incremental} 個倉庫增量補充 · {full} 個倉庫全量產生',
+      versionRunsLabel: '版本記錄',
+      versionRunsEmpty: '還沒有記錄，本次提示詞按全量產生。',
+      versionRunTitle: '{time} · {count} 個倉庫',
+      versionRunLatest: '最新',
+      versionRunGenerated: '中繼資料產生於 {time}',
+      versionRunDelete: '刪除',
+      versionRunCurrent: '目前基準',
+      versionRunRepo: '倉庫',
+      versionRunBranch: '分支',
+      versionRunCommit: '提交號',
+      versionRunDocuments: '文件數',
+      versionRunChanged: '變更文件'
+    },
     parser: {
       title: '解析引擎',
       description: '為不同檔案類型選擇文件解析引擎。未設定的檔案類型將使用內建解析引擎。',
@@ -352,6 +384,9 @@ export default {
       }
     },
     models: {
+      repoWikiModelLabel: "原始碼 Wiki 生成模型",
+      repoWikiModelDesc: "用於 GitLab 原始碼分析、模組劃分及 Wiki 生成。留空時使用 Wiki 合成模型，再回退至摘要模型。儲存後從下一次同步生效，目前任務繼續使用原模型。",
+      repoWikiModelPlaceholder: "跟隨 Wiki 合成模型",
       title: '模型設定',
       description: '為知識庫選擇合適的 AI 模型',
       llmLabel: 'LLM 大型語言模型',
@@ -859,7 +894,8 @@ export default {
       asr: '音訊處理',
       datasource: '資料源',
       share: '共享管理',
-      activity: '活動記錄'
+      activity: '活動記錄',
+      repoPrompt: '原始碼提示詞'
     },
     navGroups: {
       basic: '基礎',
@@ -942,6 +978,7 @@ export default {
         'datasource.sync_started': '開始同步資料源',
         'datasource.sync_completed': '資料源同步完成',
         'datasource.sync_failed': '資料源同步失敗',
+        'datasource.sync_canceled': '已終止資料源同步',
         'datasource.paused': '暫停資料源',
         'datasource.resumed': '復原資料源',
         'kb.share_added': '新增共享',
@@ -1359,6 +1396,8 @@ export default {
     confirmReparse: '確認並重新解析',
     reparseSource: '待重新解析文件',
     reparseHint: '將沿用上次解析的設定，可在此調整',
+    batchReparseCount: '待重建 {count} 篇文件',
+    batchReparseHint: '以知識庫設定為初始值，本次設定將統一套用至這些文件，並覆蓋各文件原有的處理設定。確認後會清除現有分塊並重新解析。',
     manualCharCount: '{count} 個字符',
     pdfForceScanned: {
       label: '按掃描件解析 PDF',
@@ -1629,6 +1668,10 @@ export default {
     batchDownloadNoFiles: '所選文件沒有可下載的原始檔案',
     batchDownloadTooLarge: '所選檔案合計超過 512 MiB，請減少選擇後分批下載',
     selectLoaded: '全選已載入',
+    selectAllDocuments: '全選知識庫文件',
+    selectAllDocumentsHint: '選擇本知識庫全部文件，包含所有子目錄和未載入文件，不受目前篩選限制。',
+    selectAllDocumentsSuccess: '已選取知識庫全部 {count} 篇文件',
+    selectAllDocumentsFailed: '全選知識庫文件失敗，請重試',
     confirmBatchDeleteDocument: '確認刪除選中的 {count} 個文件？刪除後將無法復原。',
     deleteSubmitted: '刪除任務已提交，正在等待完成。',
     assistantDeleted: '助手已刪除這個知識庫。',

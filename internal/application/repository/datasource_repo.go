@@ -164,6 +164,30 @@ type SyncLogRepository struct {
 	db *gorm.DB
 }
 
+// lockDataSourceForSync serializes sync-log claims on a stable source row.
+// A no-op update locks rows on PostgreSQL/MySQL and serializes SQLite writers.
+func lockDataSourceForSync(tx *gorm.DB, dataSourceID string) error {
+	lock := tx.Model(&types.DataSource{}).
+		Where("id = ?", dataSourceID).
+		UpdateColumn("updated_at", gorm.Expr("updated_at"))
+	if lock.Error != nil {
+		return lock.Error
+	}
+	if lock.RowsAffected != 0 {
+		return nil
+	}
+	// Some MySQL modes report zero affected rows for a no-op update. Confirm
+	// whether the source exists before treating the zero as a missing row.
+	var source types.DataSource
+	if err := tx.Select("id").Where("id = ?", dataSourceID).First(&source).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return datasource.ErrDataSourceNotFound
+		}
+		return err
+	}
+	return nil
+}
+
 // NewSyncLogRepository creates a new sync log repository
 func NewSyncLogRepository(db *gorm.DB) interfaces.SyncLogRepository {
 	return &SyncLogRepository{db: db}
@@ -178,6 +202,119 @@ func (r *SyncLogRepository) Create(ctx context.Context, log *types.SyncLog) erro
 		return err
 	}
 	return nil
+}
+
+// ClaimRunning atomically reserves a source's active-sync slot. Locking the
+// stable data-source row serializes producers even though sync_logs has no
+// portable partial-unique index across every supported database.
+func (r *SyncLogRepository) ClaimRunning(
+	ctx context.Context,
+	log *types.SyncLog,
+) (existing *types.SyncLog, claimed bool, err error) {
+	if log == nil || log.DataSourceID == "" {
+		return nil, false, errors.New("sync log data source id is empty")
+	}
+	if log.Status != types.SyncLogStatusRunning {
+		return nil, false, errors.New("claimed sync log must be running")
+	}
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := lockDataSourceForSync(tx, log.DataSourceID); err != nil {
+			return err
+		}
+
+		var running types.SyncLog
+		findErr := tx.Where("data_source_id = ? AND status = ?", log.DataSourceID, types.SyncLogStatusRunning).
+			Order("started_at DESC").
+			First(&running).Error
+		switch {
+		case findErr == nil:
+			copy := running
+			existing = &copy
+			return nil
+		case !errors.Is(findErr, gorm.ErrRecordNotFound):
+			return findErr
+		}
+		if createErr := tx.Create(log).Error; createErr != nil {
+			return createErr
+		}
+		claimed = true
+		return nil
+	})
+	return existing, claimed, err
+}
+
+// ResumeRunning reclaims a retrying round only when no newer log exists and
+// no other log has claimed the same source. The transaction uses the same
+// source-row lock as initial claims, preventing an older Asynq retry from
+// reviving beside a newer manual or scheduled round.
+func (r *SyncLogRepository) ResumeRunning(ctx context.Context, syncLogID string) (resumed bool, err error) {
+	if syncLogID == "" {
+		return false, errors.New("sync log id is empty")
+	}
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var log types.SyncLog
+		if findErr := tx.Where("id = ?", syncLogID).First(&log).Error; findErr != nil {
+			if errors.Is(findErr, gorm.ErrRecordNotFound) {
+				return datasource.ErrSyncLogNotFound
+			}
+			return findErr
+		}
+		switch log.Status {
+		case types.SyncLogStatusCanceled:
+			return datasource.ErrSyncCanceled
+		case types.SyncLogStatusSuccess, types.SyncLogStatusPartial:
+			return datasource.ErrSyncNotRunning
+		}
+		if err := lockDataSourceForSync(tx, log.DataSourceID); err != nil {
+			return err
+		}
+
+		// A later (or timestamp-tied concurrent) log is an explicit new attempt,
+		// even when it has already finished or was canceled. An old Asynq retry
+		// must never replay after that newer attempt and overwrite its cursor or
+		// Wiki output.
+		var newer types.SyncLog
+		newerErr := tx.Where("data_source_id = ? AND id <> ? AND started_at >= ?", log.DataSourceID, log.ID, log.StartedAt).
+			Where("status != ? OR COALESCE(error_message, '') != ?", types.SyncLogStatusCanceled, types.SyncAlreadyRunningMessage).
+			Order("started_at DESC").
+			First(&newer).Error
+		switch {
+		case newerErr == nil:
+			return nil
+		case !errors.Is(newerErr, gorm.ErrRecordNotFound):
+			return newerErr
+		}
+
+		var other types.SyncLog
+		otherErr := tx.Where("data_source_id = ? AND status = ? AND id <> ?", log.DataSourceID, types.SyncLogStatusRunning, log.ID).
+			Order("started_at DESC").
+			First(&other).Error
+		switch {
+		case otherErr == nil:
+			return nil
+		case !errors.Is(otherErr, gorm.ErrRecordNotFound):
+			return otherErr
+		}
+
+		now := time.Now().UTC()
+		result := tx.Model(&types.SyncLog{}).
+			Where("id = ? AND status != ?", log.ID, types.SyncLogStatusCanceled).
+			Updates(map[string]interface{}{
+				"status":        types.SyncLogStatusRunning,
+				"finished_at":   nil,
+				"error_message": "",
+				"updated_at":    now,
+			})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			return datasource.ErrSyncCanceled
+		}
+		resumed = true
+		return nil
+	})
+	return resumed, err
 }
 
 // FindByID retrieves a sync log by ID
@@ -220,7 +357,9 @@ func (r *SyncLogRepository) FindByDataSource(ctx context.Context, dsID string, l
 	return logs, nil
 }
 
-// FindLatest retrieves the most recent sync log for a data source
+// FindLatest returns the running sync, or the latest actual run if none is
+// running. A rejected duplicate remains in history but must not hide the work
+// it collided with, including after that work finishes.
 func (r *SyncLogRepository) FindLatest(ctx context.Context, dsID string) (*types.SyncLog, error) {
 	if dsID == "" {
 		return nil, errors.New("data source id is empty")
@@ -228,6 +367,8 @@ func (r *SyncLogRepository) FindLatest(ctx context.Context, dsID string) (*types
 	var log types.SyncLog
 	if err := r.db.WithContext(ctx).
 		Where("data_source_id = ?", dsID).
+		Where("status != ? OR COALESCE(error_message, '') != ?", types.SyncLogStatusCanceled, types.SyncAlreadyRunningMessage).
+		Order("CASE WHEN status = 'running' THEN 0 ELSE 1 END ASC").
 		Order("started_at DESC").
 		Limit(1).
 		First(&log).Error; err != nil {
@@ -263,16 +404,27 @@ func (r *SyncLogRepository) Update(ctx context.Context, log *types.SyncLog) erro
 	if log.ID == "" {
 		return errors.New("sync log id is empty")
 	}
-	if err := r.db.WithContext(ctx).
-		Model(log).
-		Updates(log).Error; err != nil {
-		return err
+	query := r.db.WithContext(ctx).Model(log)
+	// A user cancellation is a terminal compare-and-set operation. Later work
+	// from an already-running worker must not turn the record back into a
+	// failed or successful run.
+	if log.Status != types.SyncLogStatusCanceled {
+		query = query.Where("status != ?", types.SyncLogStatusCanceled)
+	}
+	result := query.Updates(log)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 && log.Status != types.SyncLogStatusCanceled {
+		return datasource.ErrSyncCanceled
 	}
 	return nil
 }
 
 // UpdateResult updates only fields produced by sync execution. Use an explicit
-// map so empty error messages are written when a later sync succeeds.
+// map so empty error messages are written when a later sync succeeds. A
+// canceled round is terminal, so a worker that finishes after cancellation
+// cannot revive it.
 func (r *SyncLogRepository) UpdateResult(ctx context.Context, log *types.SyncLog) error {
 	if log == nil {
 		return errors.New("sync log is nil")
@@ -280,9 +432,9 @@ func (r *SyncLogRepository) UpdateResult(ctx context.Context, log *types.SyncLog
 	if log.ID == "" {
 		return errors.New("sync log id is empty")
 	}
-	if err := r.db.WithContext(ctx).
+	result := r.db.WithContext(ctx).
 		Model(&types.SyncLog{}).
-		Where("id = ?", log.ID).
+		Where("id = ? AND status != ?", log.ID, types.SyncLogStatusCanceled).
 		Updates(map[string]interface{}{
 			"status":        log.Status,
 			"finished_at":   log.FinishedAt,
@@ -295,10 +447,47 @@ func (r *SyncLogRepository) UpdateResult(ctx context.Context, log *types.SyncLog
 			"error_message": log.ErrorMessage,
 			"result":        log.Result,
 			"updated_at":    time.Now().UTC(),
-		}).Error; err != nil {
-		return err
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected == 0 {
+		return datasource.ErrSyncCanceled
 	}
 	return nil
+}
+
+// UpdateProgress updates only progress and never revives a finished/canceled run.
+func (r *SyncLogRepository) UpdateProgress(ctx context.Context, log *types.SyncLog) error {
+	if log == nil || log.ID == "" {
+		return errors.New("sync log id is empty")
+	}
+	return r.db.WithContext(ctx).Model(&types.SyncLog{}).
+		Where("id = ? AND status = ?", log.ID, types.SyncLogStatusRunning).
+		Updates(map[string]interface{}{"result": log.Result, "updated_at": time.Now().UTC()}).Error
+}
+
+// CancelRunning atomically transitions one active round to canceled. The
+// compare-and-set prevents a late user click from overwriting a completed run,
+// and prevents a late worker completion from reviving a cancellation.
+func (r *SyncLogRepository) CancelRunning(ctx context.Context, syncLogID string) (bool, error) {
+	if syncLogID == "" {
+		return false, errors.New("sync log id is empty")
+	}
+	now := time.Now().UTC()
+	result := r.db.WithContext(ctx).
+		Model(&types.SyncLog{}).
+		Where("id = ? AND status = ?", syncLogID, types.SyncLogStatusRunning).
+		Updates(map[string]interface{}{
+			"status":        types.SyncLogStatusCanceled,
+			"finished_at":   &now,
+			"error_message": "",
+			"updated_at":    now,
+		})
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
 }
 
 // CancelPendingByDataSource marks all non-terminal sync logs for a data source as canceled.

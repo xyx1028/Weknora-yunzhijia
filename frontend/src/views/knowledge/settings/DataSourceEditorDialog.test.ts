@@ -63,7 +63,13 @@ async function fixture({
     },
     async createDataSource(data: any) {
       calls.push({ method: 'createDataSource', args: [JSON.parse(JSON.stringify(data))] })
-      return { data: { id: 'source-temp' } }
+      return { data: { id: `source-${calls.filter(c => c.method === 'createDataSource').length}` } }
+    },
+    async triggerSync(id: string) {
+      calls.push({ method: 'triggerSync', args: [id] })
+    },
+    async deleteDataSource(id: string) {
+      calls.push({ method: 'deleteDataSource', args: [id] })
     },
     // Lazy picker: the first call lists roots, later calls list one level.
     async listResources(id: string, parentId?: string) {
@@ -107,7 +113,9 @@ async function fixture({
     exports,
     require(name: string) {
       if (name === 'vue') return require('vue')
-      if (name === 'vue-i18n') return { useI18n: () => ({ t: (key: string) => key }) }
+      // A message with interpolation renders as "key:{…}" so a test can assert on
+      // the values passed in; a plain lookup still returns the bare key.
+      if (name === 'vue-i18n') return { useI18n: () => ({ t: (key: string, named?: Record<string, unknown>) => named ? `${key}:${JSON.stringify(named)}` : key }) }
       if (name === 'tdesign-vue-next') return { MessagePlugin: { warning(msg: string) { warnings.push(msg) }, success() {}, error() {} } }
       if (name === '@/api/datasource') return api
       return { default: {} }
@@ -842,14 +850,14 @@ test('unavailable Feishu selection refreshes deleted item title when list snapsh
 
 // --- GitLab source-code Wiki ------------------------------------------------
 
-test('a new GitLab source-code Wiki source collects the project, branch and scope', async () => {
+test('a new GitLab source-code Wiki source creates separate bindings for multiple repository branches', async () => {
   const f = await fixture({ create: true })
   try {
     const def = f.vm.connectorDefs.find((d: any) => d.type === 'gitlab_wiki')
     assert.ok(def, 'the connector must be offered in the type picker')
     f.vm.selectType(def)
     assert.equal(f.vm.step, 1)
-    assert.equal(f.vm.form.config.settings.language, 'zh')
+    assert.equal(f.vm.form.sync_schedule, '', 'a new repository is manual-only until a schedule is chosen')
 
     await f.replace()
     await f.vm.nextStep()
@@ -857,43 +865,140 @@ test('a new GitLab source-code Wiki source collects the project, branch and scop
     // The picker is skipped: this connector has no resource tree to list.
     assert.equal(f.calls.some(c => c.method === 'listResources'), false)
 
-    // Project and branch are required before the sync strategy step.
+    // Each repository URL and branch is required before the sync strategy step.
     await f.vm.nextStep()
     assert.equal(f.vm.step, 2)
     assert.equal(f.warnings.length, 1)
 
-    f.vm.form.config.settings.project_id = 'platform/harness-go'
-    f.vm.form.config.settings.ref = 'main'
-    f.vm.form.config.settings.wiki_folder = 'harness-go / main'
-    f.vm.form.config.settings.include_paths = 'internal\ncmd'
-    f.vm.form.config.settings.exclude_paths = 'vendor/**'
+    f.vm.wikiRepositories[0].url = 'https://gitlab.example.com/platform/backend.git'
+    f.vm.wikiRepositories[0].ref = 'main'
+    f.vm.addWikiRepository()
+    f.vm.wikiRepositories[1].url = 'https://gitlab.example.com/platform/frontend.git'
+    f.vm.wikiRepositories[1].ref = 'release'
+    // The strategy step is skipped on create, so the repository step submits.
+    assert.deepEqual(Array.from(f.vm.stepTitles), [
+      'datasource.step.selectType', 'datasource.step.credentials', 'datasource.step.resources',
+    ])
+    assert.equal(f.vm.drawerConfirmText, 'datasource.save')
     await f.vm.nextStep()
-    assert.equal(f.vm.step, 3)
 
-    await f.vm.handleSubmit()
-    const created = f.calls.find(c => c.method === 'createDataSource' || c.method === 'updateDataSource')
-    assert.ok(created, 'saving must reach the API')
-    const settings = created!.args[created!.method === 'createDataSource' ? 0 : 1].config.settings
-    assert.equal(settings.project_id, 'platform/harness-go')
-    assert.equal(settings.ref, 'main')
-    assert.equal(settings.wiki_folder, 'harness-go / main')
-    assert.equal(settings.include_paths, 'internal\ncmd')
-    assert.equal(settings.exclude_paths, 'vendor/**')
-    assert.equal(settings.language, 'zh')
+    const created = f.calls.filter(c => c.method === 'createDataSource')
+    assert.equal(created.length, 2)
+    assert.deepEqual(created.map(c => c.args[0].config.settings), [
+      { project_id: 'platform/backend', project_path: 'platform/backend', ref: 'main' },
+      { project_id: 'platform/frontend', project_path: 'platform/frontend', ref: 'release' },
+    ])
+    assert.ok(created.every(c => c.args[0].sync_schedule === ''))
+    assert.equal(f.calls.filter(c => c.method === 'triggerSync').length, 0)
   } finally { f.close() }
 })
 
-test('editing a GitLab source-code Wiki source keeps its saved settings', async () => {
+// Regression: the origin check already pins the scheme to the credential
+// server, so also demanding https left an http GitLab install with no accepted
+// repository URL at all — https failed the origin check, http failed the scheme
+// check, and the warning never said which field was wrong.
+test('a GitLab source-code Wiki source accepts repository URLs on an http GitLab server', async () => {
+  const f = await fixture({ create: true })
+  try {
+    f.vm.selectType(f.vm.connectorDefs.find((d: any) => d.type === 'gitlab_wiki'))
+    f.vm.form.config.credentials = { base_url: 'http://gitlab.internal', access_token: 'token-for-tests' }
+    f.vm.step = 2
+
+    assert.equal(f.vm.wikiProjectPath('http://gitlab.internal/platform/backend.git', 'http://gitlab.internal'),
+      'platform/backend')
+
+    f.vm.wikiRepositories[0].url = 'http://gitlab.internal/platform/backend.git'
+    f.vm.wikiRepositories[0].ref = 'main'
+    await f.vm.nextStep()
+    assert.equal(f.calls.filter(c => c.method === 'createDataSource').length, 1)
+  } finally { f.close() }
+})
+
+// Regression: the backend accepts a credential URL with no scheme and prepends
+// https:// to it, so the connection test passes and the user reaches this step
+// with base_url = "gitlab.internal". Parsing that strictly rejected every
+// repository URL and left the wizard with no way forward.
+test('a GitLab source-code Wiki source reads a scheme-less credential URL the way the backend does', async () => {
+  const f = await fixture({ create: true })
+  try {
+    f.vm.selectType(f.vm.connectorDefs.find((d: any) => d.type === 'gitlab_wiki'))
+    f.vm.form.config.credentials = { base_url: 'gitlab.internal', access_token: 'token-for-tests' }
+    f.vm.step = 2
+    assert.equal(f.vm.wikiRepositoryPlaceholder, 'https://gitlab.internal/group/project.git')
+
+    f.vm.wikiRepositories[0].url = 'https://gitlab.internal/platform/backend.git'
+    f.vm.wikiRepositories[0].ref = 'main'
+    await f.vm.nextStep()
+    assert.equal(f.calls.filter(c => c.method === 'createDataSource').length, 1)
+    assert.deepEqual(f.warnings, [])
+  } finally { f.close() }
+})
+
+// The fetch uses the clone URL reported by the GitLab API, so the form only has
+// to reject another instance — not the scheme GitLab's own clone button offers.
+test('a GitLab source-code Wiki source accepts a clone URL whose scheme differs from the credential URL', async () => {
+  const f = await fixture({ create: true })
+  try {
+    f.vm.selectType(f.vm.connectorDefs.find((d: any) => d.type === 'gitlab_wiki'))
+    f.vm.form.config.credentials = { base_url: 'http://gitlab.internal', access_token: 'token-for-tests' }
+    f.vm.step = 2
+    assert.equal(f.vm.wikiProjectPath('https://gitlab.internal/platform/backend.git', 'http://gitlab.internal'),
+      'platform/backend')
+    assert.equal(f.vm.wikiProjectPath('http://gitlab.internal/platform/backend.git', 'http://gitlab.internal'),
+      'platform/backend')
+    assert.equal(f.vm.wikiProjectPath('https://gitlab.other.com/platform/backend.git', 'http://gitlab.internal'), '',
+      'another instance is still refused')
+    assert.equal(f.vm.wikiProjectPath('file:///etc/passwd', 'http://gitlab.internal'), '',
+      'only http(s) repository URLs are accepted')
+  } finally { f.close() }
+})
+
+test('a GitLab source-code Wiki source blames the branch field when only the branch is missing', async () => {
+  const f = await fixture({ create: true })
+  try {
+    f.vm.selectType(f.vm.connectorDefs.find((d: any) => d.type === 'gitlab_wiki'))
+    f.vm.form.config.credentials = { base_url: 'https://gitlab.example.com', access_token: 'token-for-tests' }
+    f.vm.step = 2
+    f.vm.wikiRepositories[0].url = 'https://gitlab.example.com/platform/backend.git'
+    await f.vm.nextStep()
+    assert.equal(f.vm.step, 2)
+    assert.deepEqual(f.warnings, ['datasource.gitlabWiki.refRequired'])
+  } finally { f.close() }
+})
+
+test('a rejected GitLab source-code Wiki repository URL names the credential server', async () => {
+  const f = await fixture({ create: true })
+  try {
+    f.vm.selectType(f.vm.connectorDefs.find((d: any) => d.type === 'gitlab_wiki'))
+    f.vm.form.config.credentials = { base_url: 'https://gitlab.example.com', access_token: 'token-for-tests' }
+    f.vm.step = 2
+    assert.equal(f.vm.wikiRepositoryPlaceholder, 'https://gitlab.example.com/group/project.git')
+
+    f.vm.wikiRepositories[0].url = 'https://git.other.com/platform/backend.git'
+    f.vm.wikiRepositories[0].ref = 'main'
+    await f.vm.nextStep()
+    assert.equal(f.vm.step, 2)
+    assert.ok(f.warnings.some((warning: string) => warning.includes('https://gitlab.example.com')),
+      'the warning must show the server the repository URL is compared against')
+  } finally { f.close() }
+})
+
+test('editing a GitLab source-code Wiki source keeps the schedule step and its saved settings', async () => {
   const f = await fixture({
     type: 'gitlab_wiki',
     settings: { project_id: '42', ref: 'main', wiki_folder: 'harness-go/main', language: 'en' },
   })
   try {
     assert.equal(f.vm.form.config.settings.project_id, '42')
-    assert.equal(f.vm.gitlabWikiLanguage, 'en')
+    assert.equal(f.vm.form.config.settings.language, 'en')
+    // Editing keeps all four steps: the schedule is configured after the
+    // binding exists, which is the only reason the step survives here.
+    assert.equal(f.vm.stepTitles.length, 4)
     await f.vm.nextStep()
     assert.equal(f.vm.step, 2)
     await f.vm.nextStep()
     assert.equal(f.vm.step, 3, 'a complete saved configuration passes validation')
+    assert.equal(f.calls.filter((c: any) => c.method === 'createDataSource').length, 0)
+    assert.equal(f.vm.drawerConfirmText, 'datasource.save')
   } finally { f.close() }
 })

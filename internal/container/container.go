@@ -2106,13 +2106,20 @@ func registerIMService(imService *imPkg.Service, cleaner interfaces.ResourceClea
 // to the PATH lookups of git / codewiki, and WEKNORA_REPO_WIKI_WORK_DIR
 // defaults to a temp-dir subfolder. A deployment without CodeWiki installed
 // still starts; its syncs fail at the analysis stage with a readable reason.
-func provideRepoWikiSyncService(wikiPages interfaces.WikiPageService) *service.RepoWikiSyncService {
+//
+// The model service is passed so a round runs on the LLM the target knowledge
+// base is configured with, instead of requiring a separate provider setup
+// inside CodeWiki.
+func provideRepoWikiSyncService(
+	wikiPages interfaces.WikiPageService, models interfaces.ModelService,
+) *service.RepoWikiSyncService {
 	runner := &repowiki.ExecRunner{Timeout: repoWikiCommandTimeout}
 	return service.NewRepoWikiSyncService(
 		wikiPages,
 		gitlabWikiConnector.NewConnector(),
 		repowiki.NewGitCheckout(os.Getenv("WEKNORA_GIT_BINARY"), runner),
 		repowiki.NewCLIGenerator(os.Getenv("WEKNORA_CODEWIKI_BINARY"), runner),
+		models,
 		strings.TrimSpace(os.Getenv("WEKNORA_REPO_WIKI_WORK_DIR")),
 	)
 }

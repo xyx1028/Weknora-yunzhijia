@@ -12,6 +12,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -34,6 +35,11 @@ const DefaultDocType = "architecture"
 // maxFolderDepth bounds the target wiki directory ("repo / branch" is two
 // levels; three leaves room for a grouping folder).
 const maxFolderDepth = 3
+
+// modelIDRe bounds the generation model identifier. It is handed to the
+// generator as a command-line value, so a name that starts with a dash (or
+// carries whitespace) would be read as another option.
+var modelIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$`)
 
 // Config is the validated settings block of one binding.
 type Config struct {
@@ -73,6 +79,16 @@ func ParseConfig(ds *types.DataSourceConfig) (*Config, error) {
 	}
 	if cfg.Ref == "" {
 		return nil, fmt.Errorf("%w: settings.ref is required", datasource.ErrInvalidConfig)
+	}
+	// The branch reaches git as a command argument; reject the names git would
+	// read as options or refuse outright, at save time rather than mid-sync.
+	if err := repowiki.ValidateRef(cfg.Ref); err != nil {
+		return nil, fmt.Errorf("%w: %v", datasource.ErrInvalidConfig, err)
+	}
+	// Same for the model id, which is passed to the generator as --main-model <id>.
+	if cfg.ModelID != "" && !modelIDRe.MatchString(cfg.ModelID) {
+		return nil, fmt.Errorf("%w: settings.model_id %q is not a valid model id",
+			datasource.ErrInvalidConfig, cfg.ModelID)
 	}
 	switch cfg.Language {
 	case "":
@@ -226,6 +242,11 @@ func settingPatterns(settings map[string]interface{}, key string) ([]string, err
 			return nil, fmt.Errorf("%w: settings.%s has an invalid pattern %q",
 				datasource.ErrInvalidConfig, key, value)
 		}
+		// A pattern starting with a dash would be read as a generator option.
+		if strings.HasPrefix(pattern, "-") {
+			return nil, fmt.Errorf("%w: settings.%s pattern %q may not start with '-'",
+				datasource.ErrInvalidConfig, key, value)
+		}
 		if seen[pattern] {
 			continue
 		}
@@ -244,6 +265,11 @@ func normalizeRepoPath(value string) (string, error) {
 	v = strings.Trim(v, "/")
 	if v == "" {
 		return "", nil
+	}
+	// Scope values are passed to the generator as --include/--exclude values,
+	// so one that starts with a dash would be read as another option.
+	if strings.HasPrefix(v, "-") {
+		return "", fmt.Errorf("%w: repository path %q may not start with '-'", datasource.ErrInvalidConfig, value)
 	}
 	clean := path.Clean(v)
 	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {

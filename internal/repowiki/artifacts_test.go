@@ -76,6 +76,37 @@ func TestLoadArtifactsWalksWhenNoModuleTree(t *testing.T) {
 	}
 }
 
+func TestLoadArtifactsReadsCodeWikiNamedModules(t *testing.T) {
+	for _, childPath := range []string{"scheduler/jobs.md", "jobs.md"} {
+		t.Run(childPath, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, dir, OverviewFile, "# 概览\n\n[调度](scheduler.md)")
+			writeFile(t, dir, "scheduler.md", "# 调度")
+			writeFile(t, dir, childPath, "# 任务")
+			writeFile(t, dir, "temp/debug.md", "# 忽略中间产物")
+			writeFile(t, dir, ModuleTreeFile, `{"scheduler":{"components":["scheduler.go::Start"],"children":{
+				"jobs":{"components":["scheduler/jobs.go::Run"],"children":{}}}}}`)
+
+			got, err := LoadArtifacts(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Pages) != 3 || got.Pages[0].RelPath != OverviewFile {
+				t.Fatalf("missing overview or module pages: %+v", got.Pages)
+			}
+			for _, page := range got.Pages {
+				if page.RelPath == childPath {
+					if len(page.SourceFiles) != 1 || page.SourceFiles[0] != "scheduler/jobs.go" {
+						t.Fatalf("missing source reference for %s: %v", childPath, page.SourceFiles)
+					}
+					return
+				}
+			}
+			t.Fatalf("child module %q was not imported", childPath)
+		})
+	}
+}
+
 func TestLoadArtifactsRejectsIncompleteOutput(t *testing.T) {
 	t.Run("missing overview", func(t *testing.T) {
 		dir := t.TempDir()

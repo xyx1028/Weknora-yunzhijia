@@ -26,6 +26,7 @@ export interface UploadConfirmResult {
   urls?: string[]
   manual?: UploadConfirmManualSource
   reparse?: UploadConfirmReparseSource
+  batchReparse?: UploadConfirmReparseSource[]
   /**
    * Folder the batch is uploaded into ('' = knowledge base root). Returned as
    * part of the result because the dialog lets the user change it, so callers
@@ -43,6 +44,7 @@ export interface OpenUploadConfirmOptions {
   urls?: string[]
   manual?: UploadConfirmManualSource
   reparse?: UploadConfirmReparseSource
+  batchReparse?: UploadConfirmReparseSource[]
   acceptFileTypes?: string
   supportedFileTypes?: string[]
   /** Folder pre-selected from the sidebar tree; '' means the root. */
@@ -61,6 +63,7 @@ export const useUploadConfirmStore = defineStore('uploadConfirm', {
     tagIds: [] as string[],
     manual: null as UploadConfirmManualSource | null,
     reparse: null as UploadConfirmReparseSource | null,
+    batchReparse: [] as UploadConfirmReparseSource[],
     acceptFileTypes: '',
     supportedFileTypes: [] as string[],
     targetFolder: '',
@@ -82,6 +85,7 @@ export const useUploadConfirmStore = defineStore('uploadConfirm', {
           : [...(options.manual?.tagIds || [])]
         this.manual = options.manual || null
         this.reparse = options.reparse || null
+        this.batchReparse = options.batchReparse?.map(item => ({ ...item })) || []
         this.acceptFileTypes = options.acceptFileTypes || ''
         this.supportedFileTypes = options.supportedFileTypes ? [...options.supportedFileTypes] : []
         this.targetFolder = options.targetFolder || ''
@@ -110,6 +114,7 @@ export const useUploadConfirmStore = defineStore('uploadConfirm', {
       this.tagIds = []
       this.manual = null
       this.reparse = null
+      this.batchReparse = []
       this.acceptFileTypes = ''
       this.supportedFileTypes = []
       this.targetFolder = ''

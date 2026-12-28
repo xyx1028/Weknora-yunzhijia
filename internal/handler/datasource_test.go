@@ -16,6 +16,7 @@ type stubDataSourceService struct {
 	interfaces.DataSourceService
 	getSyncLogs   func(ctx context.Context, dsID string, limit int, offset int) ([]*types.SyncLog, error)
 	getDataSource func(ctx context.Context, id string) (*types.DataSource, error)
+	cancelSync    func(ctx context.Context, dsID string) (*types.SyncLog, error)
 }
 
 func (s *stubDataSourceService) GetSyncLogs(ctx context.Context, dsID string, limit int, offset int) ([]*types.SyncLog, error) {
@@ -28,6 +29,12 @@ func (s *stubDataSourceService) GetSyncLogs(ctx context.Context, dsID string, li
 func (s *stubDataSourceService) GetDataSource(ctx context.Context, id string) (*types.DataSource, error) {
 	if s.getDataSource != nil {
 		return s.getDataSource(ctx, id)
+	}
+	return nil, nil
+}
+func (s *stubDataSourceService) CancelSync(ctx context.Context, dsID string) (*types.SyncLog, error) {
+	if s.cancelSync != nil {
+		return s.cancelSync(ctx, dsID)
 	}
 	return nil, nil
 }
@@ -55,6 +62,7 @@ func newDataSourceTestRouter(h *DataSourceHandler) *gin.Engine {
 		c.Next()
 	})
 	r.GET("/datasource/:id/logs", h.GetSyncLogs)
+	r.POST("/datasource/:id/sync/cancel", h.CancelSync)
 	return r
 }
 
@@ -252,5 +260,40 @@ func TestDataSource_GetSyncLogs_NegativeLimitRejected(t *testing.T) {
 
 	if w.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for negative limit, got %d body=%s", w.Code, w.Body.String())
+	}
+}
+
+func TestDataSource_CancelSync_RequiresOwnershipAndReturnsCanceledLog(t *testing.T) {
+	called := 0
+	dsSvc := &stubDataSourceService{
+		getDataSource: func(_ context.Context, id string) (*types.DataSource, error) {
+			return &types.DataSource{ID: id, KnowledgeBaseID: "kb1"}, nil
+		},
+		cancelSync: func(_ context.Context, id string) (*types.SyncLog, error) {
+			called++
+			return &types.SyncLog{ID: "log1", DataSourceID: id, Status: types.SyncLogStatusCanceled}, nil
+		},
+	}
+	kbSvc := &stubKBServiceForDS{
+		getByID: func(_ context.Context, _ string) (*types.KnowledgeBase, error) {
+			return &types.KnowledgeBase{ID: "kb1", TenantID: 1}, nil
+		},
+	}
+	w := httptest.NewRecorder()
+	req := withDSCtx(httptest.NewRequest(http.MethodPost, "/datasource/ds1/sync/cancel", nil), 1)
+	newDataSourceTestRouter(NewDataSourceHandler(dsSvc, kbSvc)).ServeHTTP(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d body=%s", w.Code, w.Body.String())
+	}
+	if called != 1 {
+		t.Fatalf("CancelSync calls = %d, want 1", called)
+	}
+	var result types.SyncLog
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if result.Status != types.SyncLogStatusCanceled {
+		t.Fatalf("status = %q, want canceled", result.Status)
 	}
 }

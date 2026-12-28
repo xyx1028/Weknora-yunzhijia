@@ -34,13 +34,24 @@ func PageSlug(dataSourceID, relPath string) string {
 	rel = strings.TrimSuffix(rel, path.Ext(rel))
 	body := slugifyPath(rel)
 	if body == "" {
-		body = "page"
+		// Nothing of the path survives slugification (a path written entirely
+		// in Cyrillic, kana or hangul). Falling back to a constant would give
+		// every such page the same slug, so they would overwrite each other;
+		// the path hash keeps them distinct and still stable per path.
+		body = "page-" + pathHash(rel)
 	}
 	slug := "concept/repo-" + binding + "-" + body
 	if len(slug) > slugMaxLen {
 		slug = strings.TrimRight(slug[:slugMaxLen], "-")
 	}
 	return slug
+}
+
+// pathHash is the short digest used to keep otherwise indistinguishable paths
+// on separate pages.
+func pathHash(rel string) string {
+	sum := sha256.Sum256([]byte(rel))
+	return hex.EncodeToString(sum[:])[:bindingPrefixLen]
 }
 
 // slugifyPath lowercases the path and keeps only slug-safe characters. Path

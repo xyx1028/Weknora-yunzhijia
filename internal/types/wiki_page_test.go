@@ -34,6 +34,7 @@ func TestWikiPageTypes(t *testing.T) {
 func TestWikiConfigValueScan(t *testing.T) {
 	config := WikiConfig{
 		SynthesisModelID:  "model-123",
+		RepoWikiModelID:   "source-code-model",
 		MaxPagesPerIngest: 20,
 	}
 
@@ -53,6 +54,9 @@ func TestWikiConfigValueScan(t *testing.T) {
 
 	if restored.SynthesisModelID != "model-123" {
 		t.Error("SynthesisModelID mismatch")
+	}
+	if restored.RepoWikiModelID != "source-code-model" {
+		t.Error("RepoWikiModelID mismatch")
 	}
 	if restored.MaxPagesPerIngest != 20 {
 		t.Error("MaxPagesPerIngest mismatch")

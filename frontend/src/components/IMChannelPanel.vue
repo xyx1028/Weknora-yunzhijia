@@ -185,6 +185,12 @@
               </button>
             </div>
           </div>
+          <div v-if="formData.platform === 'yunzhijia'" class="form-item">
+            <label class="form-label">{{ $t('agentEditor.im.yunzhijiaMaxMessageBytes') }}</label>
+            <t-input-number v-model="formData.credentials.max_message_bytes" :min="256" :max="4000"
+              :decimal-places="0" placeholder="3000" style="width: 100%;" />
+            <p class="form-desc">{{ $t('agentEditor.im.yunzhijiaMaxMessageBytesHint') }}</p>
+          </div>
         </section>
 
         <section class="setting-drawer__section im-drawer__section">
@@ -887,6 +893,7 @@ function onPlatformChange(val: string | number | boolean) {
     if (val === 'yunzhijia') {
       formData.value.credentials = {
         timeout_seconds: 10,
+        max_message_bytes: 3000,
         allowed_webhook_host_suffix: 'yunzhijia.com',
       };
     }
@@ -906,6 +913,9 @@ function normalizeYunzhijiaCredentials() {
   }
   if (!formData.value.credentials.timeout_seconds) {
     formData.value.credentials.timeout_seconds = 10;
+  }
+  if (formData.value.credentials.max_message_bytes == null || formData.value.credentials.max_message_bytes === '') {
+    formData.value.credentials.max_message_bytes = 3000;
   }
 }
 

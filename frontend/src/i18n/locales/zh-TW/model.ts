@@ -199,6 +199,7 @@ export default {
         vlm_model: '視覺理解模型',
         asr_model: '語音辨識模型',
         wiki_synthesis_model: 'Wiki 綜合模型',
+        repo_wiki_model: "原始碼 Wiki 生成模型",
         auto_tag_model: '自動標籤模型',
         chat_model: '對話模型',
         rerank_model: '重排序模型',

@@ -571,6 +571,11 @@
         <DataSourceSettings :kb-id="activeKbId" @count="dsCount = $event" />
       </div>
 
+      <!-- 代码仓库 Wiki 提示词（仅编辑模式，纯前端生成，不落库） -->
+      <div v-if="editorMode === 'edit' && activeKbId && currentSection === 'repoPrompt'" class="section">
+        <RepoWikiPromptSettings :kb-id="activeKbId" />
+      </div>
+
       <!-- 共享设置（仅编辑模式） -->
       <div v-if="editorMode === 'edit' && activeKbId && currentSection === 'share'" class="section">
         <KBShareSettings :kb-id="activeKbId" :can-share="canShareKB" />
@@ -675,6 +680,7 @@ import GraphSettings from './settings/GraphSettings.vue'
 import KBShareSettings from './settings/KBShareSettings.vue'
 import DataSourceSettings from './settings/DataSourceSettings.vue'
 import KnowledgeBaseActivitySettings from './settings/KnowledgeBaseActivitySettings.vue'
+import RepoWikiPromptSettings from './settings/RepoWikiPromptSettings.vue'
 import ImagePipelineSettings from './ImagePipelineSettings.vue'
 import { useI18n } from 'vue-i18n'
 import AssistantActionButton from '@/components/assistant/AssistantActionButton.vue'
@@ -823,7 +829,7 @@ const DEFAULT_CHUNKING_PRESET = {
 
 // 这些分区的操作在点击时即时生效（共享 / 数据源 / 活动记录），不经过底部「保存」，
 // 因此底部只显示「关闭」并提示，避免用户以为需要再点保存或以为「取消」能撤销。
-const INSTANT_SECTIONS = new Set(['datasource', 'share', 'activity'])
+const INSTANT_SECTIONS = new Set(['datasource', 'share', 'activity', 'repoPrompt'])
 const isInstantSection = computed(() => INSTANT_SECTIONS.has(currentSection.value))
 
 const navItems = computed(() => {
@@ -849,6 +855,9 @@ const navItems = computed(() => {
     )
     if (editorMode.value === 'edit' && activeKbId.value) {
       items.push({ key: 'datasource', icon: 'cloud-download', label: t('knowledgeEditor.sidebar.datasource'), badge: dsCount.value || undefined })
+      // 与数据源并列：同样是「把仓库内容喂进这个知识库」，只是改由使用者手边的
+      // 编码 Agent 产出 Markdown，再手动导入，绕开在线逐模块分析的耗时。
+      items.push({ key: 'repoPrompt', icon: 'code', label: t('knowledgeEditor.sidebar.repoPrompt') })
     }
   }
   if (editorMode.value === 'edit' && activeKbId.value && !authStore.isLiteMode) {
@@ -879,7 +888,7 @@ const navGroups = computed(() => {
     {
       key: 'data',
       label: t('knowledgeEditor.navGroups.data'),
-      items: pickItems(['storage', 'datasource']),
+      items: pickItems(['storage', 'datasource', 'repoPrompt']),
     },
     {
       key: 'integration',
@@ -966,6 +975,7 @@ const initFormData = (type: 'document' | 'faq' = 'document') => {
       llmModelId: '',
       embeddingModelId: '',
       wikiSynthesisModelId: '',
+      repoWikiModelId: '',
     },
     chunkingConfig: {
       chunkSize: 512,
@@ -1130,7 +1140,8 @@ const loadKBData = async (
       modelConfig: {
         llmModelId: kb.summary_model_id || '',
         embeddingModelId: kb.embedding_model_id || '',
-        wikiSynthesisModelId: kb.wiki_config?.synthesis_model_id || ''
+        wikiSynthesisModelId: kb.wiki_config?.synthesis_model_id || '',
+        repoWikiModelId: kb.wiki_config?.repo_wiki_model_id || ''
       },
       chunkingConfig: {
         chunkSize: kb.chunking_config?.chunk_size || 512,
@@ -1684,6 +1695,7 @@ const buildSubmitData = () => {
     data.wiki_config = {
       auto_generate: formData.value.wikiConfig?.autoGenerate ?? true,
       synthesis_model_id: formData.value.modelConfig?.wikiSynthesisModelId || '',
+      repo_wiki_model_id: formData.value.modelConfig?.repoWikiModelId || '',
       max_pages_per_ingest: formData.value.wikiConfig?.maxPagesPerIngest || 0,
       extraction_granularity: formData.value.wikiConfig?.extractionGranularity || 'standard',
       content_instructions: formData.value.wikiConfig?.contentInstructions || '',
@@ -1790,6 +1802,7 @@ const doSubmit = async () => {
         updateConfig.wiki_config = {
           auto_generate: formData.value.wikiConfig.autoGenerate ?? true,
           synthesis_model_id: formData.value.modelConfig?.wikiSynthesisModelId || '',
+          repo_wiki_model_id: formData.value.modelConfig?.repoWikiModelId || '',
           max_pages_per_ingest: formData.value.wikiConfig.maxPagesPerIngest || 0,
           extraction_granularity: formData.value.wikiConfig.extractionGranularity || 'standard',
           content_instructions: formData.value.wikiConfig.contentInstructions || '',

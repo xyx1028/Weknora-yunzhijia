@@ -70,15 +70,19 @@ func (c *repoWikiFakeCheckout) Prepare(_ context.Context, req repowiki.CheckoutR
 
 // repoWikiFakeGenerator writes artifacts instead of running CodeWiki.
 type repoWikiFakeGenerator struct {
-	pages       map[string]string
-	err         error
-	calls       int
-	incremental []bool
+	pages        map[string]string
+	err          error
+	calls        int
+	incremental  []bool
+	instructions []string
+	providers    []repowiki.ProviderConfig
 }
 
 func (g *repoWikiFakeGenerator) Generate(_ context.Context, req repowiki.GenerateRequest) error {
 	g.calls++
 	g.incremental = append(g.incremental, req.Incremental)
+	g.instructions = append(g.instructions, req.Instructions)
+	g.providers = append(g.providers, req.Provider)
 	if g.err != nil {
 		return g.err
 	}
@@ -92,6 +96,21 @@ func (g *repoWikiFakeGenerator) Generate(_ context.Context, req repowiki.Generat
 		}
 	}
 	return nil
+}
+
+// repoWikiFakeModels resolves the knowledge base generation model.
+type repoWikiFakeModels struct {
+	models map[string]*types.Model
+	err    error
+	asked  []string
+}
+
+func (m *repoWikiFakeModels) GetModelByID(_ context.Context, id string) (*types.Model, error) {
+	m.asked = append(m.asked, id)
+	if m.err != nil {
+		return nil, m.err
+	}
+	return m.models[id], nil
 }
 
 // repoWikiFakeWiki is a minimal in-memory wiki writer.
@@ -153,6 +172,7 @@ type repoWikiHarness struct {
 	resolver  *repoWikiFakeResolver
 	checkout  *repoWikiFakeCheckout
 	generator *repoWikiFakeGenerator
+	models    *repoWikiFakeModels
 	ds        *types.DataSource
 	kb        *types.KnowledgeBase
 	config    *types.DataSourceConfig
@@ -164,14 +184,14 @@ func newRepoWikiHarness(t *testing.T) *repoWikiHarness {
 	resolver := &repoWikiFakeResolver{commit: "a13f2c0deadbeef"}
 	checkout := &repoWikiFakeCheckout{}
 	generator := &repoWikiFakeGenerator{pages: map[string]string{
-		repowiki.OverviewFile: "# 系统概览\n\n见 [任务调度](modules/scheduler.md)。",
-		"modules/scheduler.md": "# 任务调度\n\n实现见 " +
+		repowiki.OverviewFile: "# 系统概览\n\n见 [任务调度](scheduler.md)。",
+		"scheduler.md": "# 任务调度\n\n实现见 " +
 			"[scheduler.go](internal/scheduler/scheduler.go)。",
-		repowiki.ModuleTreeFile: `{"modules":[{"path":"modules/scheduler.md","title":"任务调度",
-		  "sources":["internal/scheduler/scheduler.go"]}]}`,
+		repowiki.ModuleTreeFile: `{"scheduler":{"components":["internal/scheduler/scheduler.go::Run"],"children":{}}}`,
 	}}
 
-	svc := NewRepoWikiSyncService(wiki, resolver, checkout, generator, t.TempDir())
+	models := &repoWikiFakeModels{models: map[string]*types.Model{}}
+	svc := NewRepoWikiSyncService(wiki, resolver, checkout, generator, models, t.TempDir())
 	svc.now = func() time.Time { return time.Unix(1700000000, 0).UTC() }
 
 	return &repoWikiHarness{
@@ -180,6 +200,7 @@ func newRepoWikiHarness(t *testing.T) *repoWikiHarness {
 		resolver:  resolver,
 		checkout:  checkout,
 		generator: generator,
+		models:    models,
 		ds: &types.DataSource{
 			ID: "ds-1", TenantID: 7, KnowledgeBaseID: "kb-1",
 			Type: types.ConnectorTypeGitLabWiki, Status: types.DataSourceStatusActive,
@@ -241,7 +262,7 @@ func TestRepoWikiSyncPublishesFirstRun(t *testing.T) {
 	}
 
 	overview := h.wiki.pages[repowiki.PageSlug("ds-1", repowiki.OverviewFile)]
-	scheduler := h.wiki.pages[repowiki.PageSlug("ds-1", "modules/scheduler.md")]
+	scheduler := h.wiki.pages[repowiki.PageSlug("ds-1", "scheduler.md")]
 	if overview == nil || scheduler == nil {
 		t.Fatalf("both pages must be published, have %d", len(h.wiki.pages))
 	}
@@ -289,6 +310,26 @@ func TestRepoWikiSyncSkipsUnchangedCommit(t *testing.T) {
 	}
 }
 
+func TestRepoWikiSyncUsesKnowledgeBaseWikiInstructions(t *testing.T) {
+	h := newRepoWikiHarness(t)
+	h.kb.WikiConfig = &types.WikiConfig{
+		ContentInstructions:    "说明模块职责",
+		ExtractionInstructions: "重点识别服务依赖",
+	}
+	first := h.run(t, nil, "manual")
+	if got := h.generator.instructions[0]; !strings.Contains(got, "说明模块职责") || !strings.Contains(got, "重点识别服务依赖") {
+		t.Fatalf("generation did not receive knowledge-base rules: %q", got)
+	}
+	h.kb.WikiConfig.ExtractionInstructions = "重点识别接口和数据流"
+	second := h.run(t, first.Cursor, "manual")
+	if second.Detail.Mode != types.RepoWikiModeFull || h.generator.calls != 2 {
+		t.Fatalf("changing the knowledge-base rules must regenerate unchanged source, detail=%+v calls=%d", second.Detail, h.generator.calls)
+	}
+	if got := h.generator.instructions[1]; !strings.Contains(got, "重点识别接口和数据流") {
+		t.Fatalf("generation did not receive updated rules: %q", got)
+	}
+}
+
 func TestRepoWikiSyncUpdatesAffectedPagesOnNewCommit(t *testing.T) {
 	h := newRepoWikiHarness(t)
 	first := h.run(t, nil, "manual")
@@ -296,7 +337,7 @@ func TestRepoWikiSyncUpdatesAffectedPagesOnNewCommit(t *testing.T) {
 
 	// A new commit that only changed the scheduler module.
 	h.resolver.commit = "b72d610cafe"
-	h.generator.pages["modules/scheduler.md"] += "\n\n新增：重试策略。"
+	h.generator.pages["scheduler.md"] += "\n\n新增：重试策略。"
 
 	second := h.run(t, first.Cursor, "schedule")
 
@@ -309,7 +350,7 @@ func TestRepoWikiSyncUpdatesAffectedPagesOnNewCommit(t *testing.T) {
 	if second.Result.Updated != 1 || second.Result.Skipped != 1 {
 		t.Fatalf("only the changed module should be rewritten: %+v", second.Result)
 	}
-	scheduler := h.wiki.pages[repowiki.PageSlug("ds-1", "modules/scheduler.md")]
+	scheduler := h.wiki.pages[repowiki.PageSlug("ds-1", "scheduler.md")]
 	if !strings.Contains(scheduler.Content, "重试策略") {
 		t.Errorf("updated module body not published:\n%s", scheduler.Content)
 	}
@@ -453,4 +494,140 @@ func (g *blockingGenerator) Generate(ctx context.Context, req repowiki.GenerateR
 	g.once.Do(func() { close(g.started) })
 	<-g.release
 	return g.inner.Generate(ctx, req)
+}
+
+// The generator must run on the LLM the knowledge base is configured with, so
+// an operator never configures a provider inside CodeWiki separately. The Wiki
+// synthesis model wins over the summary model, matching the knowledge base's
+// own fallback order.
+func TestRepoWikiSyncUsesKnowledgeBaseModel(t *testing.T) {
+	h := newRepoWikiHarness(t)
+	h.models.models["m-summary"] = &types.Model{
+		ID: "m-summary", Name: "/Kimi-K3",
+		Parameters: types.ModelParameters{BaseURL: "https://llm.example.com/v1", APIKey: "model-key"},
+	}
+	h.models.models["m-wiki"] = &types.Model{
+		ID: "m-wiki", Name: "claude-sonnet-4",
+		Parameters: types.ModelParameters{BaseURL: "https://wiki-llm.example.com/v1", APIKey: "wiki-key"},
+	}
+	h.kb.SummaryModelID = "m-summary"
+
+	first := h.run(t, nil, "manual")
+	got := h.generator.providers[0]
+	// The row name reaches CodeWiki, not the row ID, and a gateway's leading
+	// slash is stripped because the endpoint does not expect it.
+	if got.Model != "Kimi-K3" || got.BaseURL != "https://llm.example.com/v1" || got.APIKey != "model-key" {
+		t.Fatalf("summary model was not handed to the generator: %+v", got)
+	}
+	if !got.Configured() {
+		t.Fatalf("provider must be complete enough to configure CodeWiki: %+v", got)
+	}
+	if !strings.HasPrefix(got.HomeDir, h.svc.workRoot) {
+		t.Fatalf("CodeWiki home must live under the work root, got %q", got.HomeDir)
+	}
+
+	h.kb.WikiConfig = &types.WikiConfig{SynthesisModelID: "m-wiki"}
+	second := h.run(t, first.Cursor, "manual")
+	if second.Detail.Mode != types.RepoWikiModeFull || h.generator.calls != 2 {
+		t.Fatalf("switching the model must regenerate unchanged source, detail=%+v calls=%d",
+			second.Detail, h.generator.calls)
+	}
+	if got := h.generator.providers[1]; got.Model != "claude-sonnet-4" || got.APIKey != "wiki-key" {
+		t.Fatalf("the Wiki synthesis model must win over the summary model: %+v", got)
+	}
+	h.models.models["m-code"] = &types.Model{
+		ID: "m-code", Name: "code-model",
+		Parameters: types.ModelParameters{BaseURL: "https://code-llm.example/v1", APIKey: "code-key"},
+	}
+	h.kb.WikiConfig.RepoWikiModelID = "m-code"
+	third := h.run(t, second.Cursor, "manual")
+	if third.Detail.Mode != types.RepoWikiModeFull || h.generator.calls != 3 {
+		t.Fatal("selecting the dedicated model must regenerate unchanged code")
+	}
+	if got := h.generator.providers[2]; got.Model != "code-model" || got.APIKey != "code-key" {
+		t.Fatalf("dedicated source-code model must take priority: %+v", got)
+	}
+	if h.kb.WikiConfig.SynthesisModelID != "m-wiki" || h.kb.SummaryModelID != "m-summary" {
+		t.Fatal("source-code model must not change other model settings")
+	}
+	h.kb.WikiConfig.RepoWikiModelID = ""
+	fourth := h.run(t, third.Cursor, "manual")
+	if fourth.Detail.Mode != types.RepoWikiModeFull || h.generator.providers[3].Model != "claude-sonnet-4" {
+		t.Fatal("clearing the source-code model must restore the Wiki model fallback")
+	}
+}
+
+// A knowledge base with no model configured is not a failure: the generator
+// then runs on whatever provider the host set up, which is how subscription
+// mode (claude-code / codex) is meant to work.
+func TestRepoWikiSyncWithoutKnowledgeBaseModel(t *testing.T) {
+	h := newRepoWikiHarness(t)
+	if _, err := h.svc.Sync(context.Background(), RepoWikiSyncInput{
+		DataSource: h.ds, KnowledgeBase: h.kb, Config: h.config, Trigger: "manual",
+	}); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	if got := h.generator.providers[0]; got.Configured() {
+		t.Fatalf("no model configured must leave the provider unset: %+v", got)
+	}
+}
+
+func TestRepoWikiSyncReportsUnreadableModel(t *testing.T) {
+	h := newRepoWikiHarness(t)
+	h.kb.SummaryModelID = "m-missing"
+	h.models.err = errors.New("model store unavailable")
+	_, err := h.svc.Sync(context.Background(), RepoWikiSyncInput{
+		DataSource: h.ds, KnowledgeBase: h.kb, Config: h.config, Trigger: "manual",
+	})
+	if err == nil || RepoWikiStageOf(err) != types.RepoWikiStageConnect {
+		t.Fatalf("an unreadable model must fail at the connect stage, got %v", err)
+	}
+	if h.generator.calls != 0 {
+		t.Fatalf("generation must not start without a resolved model, calls=%d", h.generator.calls)
+	}
+}
+
+// The API key reaches CodeWiki as a command argument, so a failure can echo it
+// back. It must not survive into the sync record.
+func TestRepoWikiSyncRedactsModelKeyFromErrors(t *testing.T) {
+	h := newRepoWikiHarness(t)
+	h.models.models["m-1"] = &types.Model{
+		ID: "m-1", Name: "gpt-5",
+		Parameters: types.ModelParameters{BaseURL: "https://llm.example.com/v1", APIKey: "model-key"},
+	}
+	h.kb.SummaryModelID = "m-1"
+	h.generator.err = errors.New("codewiki config set: --api-key model-key rejected")
+	_, err := h.svc.Sync(context.Background(), RepoWikiSyncInput{
+		DataSource: h.ds, KnowledgeBase: h.kb, Config: h.config, Trigger: "manual",
+	})
+	if err == nil {
+		t.Fatal("expected the generation failure to surface")
+	}
+	if strings.Contains(err.Error(), "model-key") {
+		t.Fatalf("the model API key leaked into the error: %v", err)
+	}
+}
+
+func TestRepoWikiMissingDedicatedModelDoesNotUseHostDefault(t *testing.T) {
+	h := newRepoWikiHarness(t)
+	h.kb.WikiConfig = &types.WikiConfig{RepoWikiModelID: "missing"}
+	_, err := h.svc.Sync(context.Background(), RepoWikiSyncInput{DataSource: h.ds, KnowledgeBase: h.kb, Config: h.config, Trigger: "manual"})
+	if err == nil || !strings.Contains(err.Error(), "selected source-code Wiki model") {
+		t.Fatalf("expected actionable error, got %v", err)
+	}
+	if h.generator.calls != 0 {
+		t.Fatal("must not generate with a different model")
+	}
+}
+
+func TestRepoWikiLocalModelUsesApplicationOllamaEndpoint(t *testing.T) {
+	t.Setenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434/")
+	h := newRepoWikiHarness(t)
+	h.kb.WikiConfig = &types.WikiConfig{RepoWikiModelID: "local-qwen"}
+	h.models.models["local-qwen"] = &types.Model{ID: "local-qwen", Name: "qwen3:8b", Source: types.ModelSourceLocal}
+	h.run(t, nil, "manual")
+	got := h.generator.providers[0]
+	if got.Model != "qwen3:8b" || got.BaseURL != "http://127.0.0.1:11434/v1" || !got.Configured() {
+		t.Fatalf("local model did not reach CodeWiki: model=%s URL=%s configured=%v", got.Model, got.BaseURL, got.Configured())
+	}
 }

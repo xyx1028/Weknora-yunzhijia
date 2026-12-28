@@ -69,6 +69,7 @@ type Adapter struct {
 	appID                    string
 	appSecret                string
 	httpClient               *http.Client
+	maxMessageBytes          int
 	allowedWebhookHostSuffix string
 	tokenMu                  sync.Mutex
 	accessToken              string
@@ -89,6 +90,7 @@ func NewAdapter(sendMsgURL, secret, appID, appSecret string, timeoutSeconds int,
 		appID:                    strings.TrimSpace(appID),
 		appSecret:                strings.TrimSpace(appSecret),
 		allowedWebhookHostSuffix: strings.TrimSpace(allowedHostSuffix),
+		maxMessageBytes:          defaultMaxMessageBytes,
 		httpClient: &http.Client{
 			Timeout:   time.Duration(timeoutSeconds) * time.Second,
 			Transport: transport,
@@ -356,29 +358,16 @@ func (a *Adapter) SendReply(ctx context.Context, incoming *im.IncomingMessage, r
 		}
 	}
 
-	jsonBody, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("marshal reply: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.sendMsgURL, bytes.NewReader(jsonBody))
-	if err != nil {
-		return fmt.Errorf("create request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-
-	resp, err := a.httpClient.Do(req)
-	if err != nil {
-		return fmt.Errorf("send reply: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		respBody, err := im.ReadIMResponse(resp.Body)
-		if err != nil {
-			return fmt.Errorf("read yunzhijia sendMsgUrl response: %w", err)
+	parts := splitReplyContent(reply.Content, a.maxMessageBytes)
+	for i, part := range parts {
+		payload.Content = part
+		// Reference every part to the same question, but only notify the user once.
+		if i > 0 {
+			payload.NotifyParams = nil
 		}
-		return fmt.Errorf("yunzhijia sendMsgUrl returned %d: %s", resp.StatusCode, string(respBody))
+		if err := a.sendReplyPayload(ctx, payload); err != nil {
+			return fmt.Errorf("yunzhijia reply part %d/%d failed (%d parts sent): %w", i+1, len(parts), i, err)
+		}
 	}
 
 	return nil

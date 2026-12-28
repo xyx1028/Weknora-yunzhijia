@@ -77,6 +77,38 @@ export default {
     }
   },
   kbSettings: {
+    repoWikiPrompt: {
+      title: '저장소 Wiki 프롬프트',
+      description: '내장 소스 커넥터를 쓰는 대신, 구조화된 프롬프트를 직접 사용하는 코딩 Agent에 복사해 저장소를 분석하고 Markdown을 생성합니다. 그 Markdown을 이 지식 베이스로 가져오면 WeKnora는 Wiki와 지식 그래프 추출만 담당합니다. 대형 저장소에서는 온라인 분석보다 훨씬 빠릅니다.',
+      flowStep1: '아래 프롬프트를 복사하세요(분석할 저장소 목록과 release 브랜치가 이미 고정되어 있습니다).',
+      flowStep2: '해당 저장소들이 있는 작업 공간에서 코딩 Agent(Claude Code, Cursor, Codex 등)를 열고 프롬프트를 붙여넣어 실행합니다.',
+      flowStep3: 'Agent가 생성한 Markdown을 이 지식 베이스에 업로드하고 Wiki와 그래프 추출이 끝날 때까지 기다립니다.',
+      flowStep4: 'Agent가 돌려준 메타데이터를 페이지 하단에 붙여넣고 "커밋 기록"을 누르면, 다음 프롬프트가 이를 기준으로 증분 생성됩니다.',
+      flowStep5: '다시 가져오기 전에 Agent가 돌려준 changed 목록의 이전 버전을 삭제하세요. WeKnora는 파일 이름이 아니라 내용으로 중복을 판단하므로 다시 작성된 문서가 이전 버전을 대체하지 않습니다.',
+      docLanguageDefault: '한국어',
+      promptLabel: '프롬프트',
+      promptChars: '{count}자',
+      copy: '프롬프트 복사',
+      handbackLabel: '메타데이터와 버전 기록',
+      handbackDesc: 'Agent가 생성한 {file} 전체를 붙여넣으세요(응답 끝의 동기화 블록이나 WEKNORA_SYNC_COMMIT 줄도 됩니다). 저장소별로 이번 커밋을 기록하며, 다음에 이 탭을 열면 프롬프트가 이를 이어받아 증분 업데이트를 요청합니다.',
+      handbackPlaceholder: '{file} 내용 전체 붙여넣기',
+      handbackApply: '커밋 기록',
+      handbackNotFound: '커밋을 찾지 못했습니다',
+      handbackMatched: '{count}개 저장소의 커밋을 인식했습니다',
+      promptModeSummary: '이번 프롬프트: 증분 {incremental}개 · 전체 {full}개 저장소',
+      versionRunsLabel: '버전 기록',
+      versionRunsEmpty: '아직 기록이 없어 이번 프롬프트는 전체 생성입니다.',
+      versionRunTitle: '{time} · 저장소 {count}개',
+      versionRunLatest: '최신',
+      versionRunGenerated: '메타데이터 생성 {time}',
+      versionRunDelete: '삭제',
+      versionRunCurrent: '현재 기준',
+      versionRunRepo: '저장소',
+      versionRunBranch: '브랜치',
+      versionRunCommit: '커밋',
+      versionRunDocuments: '문서 수',
+      versionRunChanged: '변경된 문서'
+    },
     parser: {
       title: '파서 엔진',
       description: '파일 유형별 문서 파서 엔진을 선택합니다. 미구성 파일 유형은 내장 파서를 사용합니다.',
@@ -352,6 +384,9 @@ export default {
       }
     },
     models: {
+      repoWikiModelLabel: "소스 코드 Wiki 생성 모델",
+      repoWikiModelDesc: "GitLab 소스 분석, 모듈 분류 및 Wiki 생성에 사용합니다. 미설정 시 Wiki 합성 모델, 요약 모델 순으로 사용합니다. 변경은 다음 동기화부터 적용됩니다.",
+      repoWikiModelPlaceholder: "Wiki 합성 모델 사용",
       title: '모델 설정',
       description: '지식베이스에 적합한 AI 모델 선택',
       llmLabel: 'LLM 대규모 언어 모델',
@@ -859,7 +894,8 @@ export default {
       asr: '오디오',
       datasource: '데이터 소스',
       share: '공유관리',
-      activity: '활동 기록'
+      activity: '활동 기록',
+      repoPrompt: '저장소 프롬프트'
     },
     navGroups: {
       basic: '기본',
@@ -942,6 +978,7 @@ export default {
         'datasource.sync_started': '데이터 소스 동기화 시작',
         'datasource.sync_completed': '데이터 소스 동기화 완료',
         'datasource.sync_failed': '데이터 소스 동기화 실패',
+        'datasource.sync_canceled': '데이터 소스 동기화 중지',
         'datasource.paused': '데이터 소스 일시 중지',
         'datasource.resumed': '데이터 소스 재개',
         'kb.share_added': '공유 추가',
@@ -1359,6 +1396,8 @@ export default {
     confirmReparse: '확인 후 재파싱',
     reparseSource: '재파싱할 문서',
     reparseHint: '이전 파싱 설정을 사용하며 여기서 조정할 수 있습니다',
+    batchReparseCount: '문서 {count}개 재구축',
+    batchReparseHint: '지식 베이스 기본값에서 시작합니다. 이 설정은 나열된 모든 문서에 적용되어 이전 처리 설정을 대체합니다. 확인하면 기존 청크를 지우고 다시 분석합니다.',
     manualCharCount: '{count}자',
     pdfForceScanned: {
       label: '스캔 PDF로 파싱',
@@ -1629,6 +1668,10 @@ export default {
     batchDownloadNoFiles: '선택한 문서에 다운로드할 원본 파일이 없습니다.',
     batchDownloadTooLarge: '선택한 파일 합계가 512 MiB를 초과합니다. 항목을 줄인 뒤 나눠 다운로드하세요.',
     selectLoaded: '불러온 문서 선택',
+    selectAllDocuments: '지식 베이스 문서 전체 선택',
+    selectAllDocumentsHint: '현재 필터와 관계없이 하위 폴더와 아직 불러오지 않은 문서를 포함한 모든 문서를 선택합니다.',
+    selectAllDocumentsSuccess: '지식 베이스의 문서 {count}개를 모두 선택했습니다',
+    selectAllDocumentsFailed: '전체 문서 선택에 실패했습니다. 다시 시도하세요',
     confirmBatchDeleteDocument: '선택한 {count}개 문서를 삭제하시겠습니까? 삭제 후 복구할 수 없습니다.',
     deleteSubmitted: '삭제 요청이 제출되었습니다. 완료를 기다리는 중입니다.',
     assistantDeleted: '어시스턴트가 이 지식 베이스를 삭제했습니다.',

@@ -15,6 +15,9 @@ import (
 // ErrDataSourceSettingsConflict means the saved connector changed during a selection update.
 var ErrDataSourceSettingsConflict = errors.New("data source configuration changed; reload before retrying")
 
+// SyncAlreadyRunningMessage identifies duplicate requests, not canceled work.
+const SyncAlreadyRunningMessage = "a sync for this data source is already running"
+
 // Data source types and constants
 const (
 	// Connector types
@@ -483,6 +486,21 @@ type RepoWikiSyncDetail struct {
 	Conflicts []string `json:"conflicts,omitempty"`
 	// Pending lists slugs whose publish did not succeed and will be retried.
 	Pending []string `json:"pending,omitempty"`
+	// Progress is a live snapshot; page generation and publication are distinct.
+	Progress *RepoWikiProgress `json:"progress,omitempty"`
+}
+
+type RepoWikiProgress struct {
+	Phase          string    `json:"phase"`
+	GeneratedPages int       `json:"generated_pages"`
+	PublishedPages int       `json:"published_pages"`
+	ProcessedPages int       `json:"processed_pages"`
+	TotalPages     int       `json:"total_pages,omitempty"`
+	BatchIndex     int       `json:"batch_index,omitempty"`
+	BatchTotal     int       `json:"batch_total,omitempty"`
+	BatchesDone    int       `json:"batches_done,omitempty"`
+	StreamEvents   int       `json:"stream_events,omitempty"`
+	UpdatedAt      time.Time `json:"updated_at"`
 }
 
 // RepoWikiSyncStages are the stages a source-code Wiki round moves through.

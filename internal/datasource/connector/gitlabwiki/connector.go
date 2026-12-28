@@ -197,6 +197,11 @@ func (c *Connector) ResolveTarget(ctx context.Context, ds *types.DataSourceConfi
 	if err != nil {
 		return nil, fmt.Errorf("read GitLab branch %s: %w", cfg.Ref, err)
 	}
+	// The head commit is handed to git as a command argument; a value that is
+	// not an object name means the API answer cannot be trusted.
+	if err := repowiki.ValidateCommit(head.Commit.ID); err != nil {
+		return nil, fmt.Errorf("read GitLab branch %s: %w", cfg.Ref, err)
+	}
 	cloneURL := strings.TrimSpace(p.HTTPURLToRepo)
 	if cloneURL == "" && p.PathWithNamespace != "" {
 		cloneURL = cl.instanceURL() + "/" + p.PathWithNamespace + ".git"
@@ -220,9 +225,7 @@ func (c *Connector) ResolveTarget(ctx context.Context, ds *types.DataSourceConfi
 	}, nil
 }
 
-// AccessToken returns the credential this binding authenticates git with. The
-// value never leaves the sync path: it is passed to git as part of the fetch
-// URL and redacted from any error (see repowiki.Redact).
+// AccessToken returns the credential used to authenticate the Git fetch.
 func (c *Connector) AccessToken(ds *types.DataSourceConfig) string {
 	if ds == nil {
 		return ""

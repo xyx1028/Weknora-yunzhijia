@@ -430,6 +430,7 @@ export default {
         vlm_model: '視覚モデル',
         asr_model: '音声認識モデル',
         wiki_synthesis_model: 'Wiki生成モデル',
+        repo_wiki_model: "ソースコード Wiki 生成モデル",
         auto_tag_model: '自動タグ付けモデル',
         chat_model: 'チャットモデル',
         rerank_model: 'リランクモデル',

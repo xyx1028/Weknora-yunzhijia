@@ -64,6 +64,7 @@ const KB_ACTIVITY_ACTION_LABELS_EN: Record<string, string> = {
   'datasource.sync_started': 'Data source sync started',
   'datasource.sync_completed': 'Data source sync completed',
   'datasource.sync_failed': 'Data source sync failed',
+  'datasource.sync_canceled': 'Data source sync canceled',
   'datasource.paused': 'Data source paused',
   'datasource.resumed': 'Data source resumed',
   'kb.share_added': 'Share added',

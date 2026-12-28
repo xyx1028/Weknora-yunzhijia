@@ -72,6 +72,7 @@ export const KB_ACTIVITY_ACTIONS = [
   'datasource.sync_started',
   'datasource.sync_completed',
   'datasource.sync_failed',
+  'datasource.sync_canceled',
   'datasource.paused',
   'datasource.resumed',
   'kb.share_added',

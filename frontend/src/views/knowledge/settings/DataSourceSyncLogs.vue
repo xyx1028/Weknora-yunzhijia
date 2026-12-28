@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch, computed } from 'vue'
+import { ref, watch, computed, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   getSyncLogs,
@@ -9,6 +9,7 @@ import {
   type RepoWikiSyncDetail,
 } from '@/api/datasource'
 import AssistantActionButton from '@/components/assistant/AssistantActionButton.vue'
+import RepoWikiProgress from './RepoWikiProgress.vue'
 
 const props = defineProps<{
   dataSourceId: string
@@ -23,13 +24,25 @@ const loadingMore = ref(false)
 const hasMore = ref(false)
 const expandedId = ref('')
 const pageSize = 50
+let pollTimer: ReturnType<typeof setTimeout> | undefined
+function stopPolling() {
+  if (pollTimer !== undefined) clearTimeout(pollTimer)
+  pollTimer = undefined
+}
+function schedulePolling() {
+  stopPolling()
+  if (visible.value && logs.value.some(log => log.status === 'running')) {
+    pollTimer = setTimeout(() => { void fetchLogs(true, true) }, 3000)
+  }
+}
+onBeforeUnmount(stopPolling)
 
-async function fetchLogs(reset = true) {
+async function fetchLogs(reset = true, silent = false) {
   if (!props.dataSourceId) return
 
-  if (reset) {
+  if (reset && !silent) {
     loading.value = true
-  } else {
+  } else if (!silent) {
     loadingMore.value = true
   }
 
@@ -46,9 +59,11 @@ async function fetchLogs(reset = true) {
   } else {
     loadingMore.value = false
   }
+  schedulePolling()
 }
 
 watch(visible, (v) => {
+  stopPolling()
   if (!v) return
   expandedId.value = ''
   fetchLogs(true)
@@ -287,6 +302,8 @@ const groupedLogs = computed(() => {
                 <span class="tl-time">{{ formatHourMin(log.started_at) }}</span>
                 <span v-if="log.finished_at" class="tl-duration">{{ duration(log) }}</span>
               </div>
+
+              <RepoWikiProgress v-if="repoWiki(log)?.progress" :log="log" />
 
               <!-- Pills -->
               <div v-if="hasPills(log)" class="tl-pills">

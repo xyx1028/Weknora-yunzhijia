@@ -23,6 +23,7 @@ const handleCancel = () => {
     :tag-ids="uploadConfirmStore.tagIds"
     :manual-preview="uploadConfirmStore.manual"
     :reparse-preview="uploadConfirmStore.reparse"
+    :batch-reparse-preview="uploadConfirmStore.batchReparse"
     :accept-file-types="uploadConfirmStore.acceptFileTypes"
     :supported-file-types="uploadConfirmStore.supportedFileTypes"
     :target-folder="uploadConfirmStore.targetFolder"

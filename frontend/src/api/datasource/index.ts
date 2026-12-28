@@ -64,6 +64,18 @@ export interface SyncResultDetail {
  * kept at their human-edited version or left for a retry.
  */
 export interface RepoWikiSyncDetail {
+	progress?: {
+		phase: string
+		generated_pages: number
+		published_pages: number
+		processed_pages: number
+		total_pages?: number
+		batch_index?: number
+		batch_total?: number
+		batches_done?: number
+		stream_events?: number
+		updated_at: string
+	}
   stage?: 'connect' | 'fetch' | 'analyze' | 'validate' | 'publish' | 'done'
   trigger?: string
   commit?: string
@@ -165,6 +177,10 @@ export function resolveResourceAncestors(id: string, resourceIds: string[]) {
 
 export function triggerSync(id: string) {
   return post(`/api/v1/datasource/${id}/sync`, {})
+}
+
+export function cancelSync(id: string) {
+  return post(`/api/v1/datasource/${id}/sync/cancel`, {})
 }
 
 export function pauseDataSource(id: string) {

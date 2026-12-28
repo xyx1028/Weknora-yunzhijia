@@ -82,6 +82,12 @@ type kbDeleteSyncLogRepo struct {
 }
 
 func (r *kbDeleteSyncLogRepo) Create(_ context.Context, _ *types.SyncLog) error { return nil }
+func (r *kbDeleteSyncLogRepo) ClaimRunning(_ context.Context, _ *types.SyncLog) (*types.SyncLog, bool, error) {
+	return nil, true, nil
+}
+func (r *kbDeleteSyncLogRepo) ResumeRunning(_ context.Context, _ string) (bool, error) {
+	return true, nil
+}
 func (r *kbDeleteSyncLogRepo) FindByID(_ context.Context, _ string) (*types.SyncLog, error) {
 	return nil, errors.New("not found")
 }

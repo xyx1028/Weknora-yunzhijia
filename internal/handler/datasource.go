@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 
@@ -465,6 +466,41 @@ func (h *DataSourceHandler) ManualSync(c *gin.Context) {
 		return
 	}
 
+	c.JSON(http.StatusOK, syncLog)
+}
+
+// CancelSync godoc
+// @Summary 终止数据源同步
+// @Description Cancel the current GitLab source-code Wiki sync or analysis task
+// @Tags DataSource
+// @Param id path string true "Data source ID" extensions(x-agent=data_source_id)
+// @Success 200 {object} types.SyncLog
+// @Failure 400 {object} map[string]string
+// @Failure 409 {object} map[string]string
+// @x-agent {"id":"data_source.cancel_sync","risk":"write","target":"data_source.get","label":"name","role":"admin"}
+// @x-agent-hint "Stop the current source-code Wiki sync. The data source remains configured and previously published Wiki pages are retained."
+// @Router /datasource/{id}/sync/cancel [post]
+func (h *DataSourceHandler) CancelSync(c *gin.Context) {
+	ctx := c.Request.Context()
+	tenantID := h.getTenantID(c)
+	if tenantID == 0 {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "unauthorized"})
+		return
+	}
+	id := c.Param("id")
+	if _, status, msg := h.getOwnedDataSource(ctx, tenantID, id); status != http.StatusOK {
+		c.JSON(status, gin.H{"error": msg})
+		return
+	}
+	syncLog, err := h.service.CancelSync(ctx, id)
+	if err != nil {
+		status := http.StatusBadRequest
+		if errors.Is(err, datasource.ErrSyncNotRunning) {
+			status = http.StatusConflict
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
+		return
+	}
 	c.JSON(http.StatusOK, syncLog)
 }
 

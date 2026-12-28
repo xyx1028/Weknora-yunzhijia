@@ -7,6 +7,7 @@ import {
   listDataSources,
   deleteDataSource,
   triggerSync,
+  cancelSync,
   pauseDataSource,
   resumeDataSource,
   type DataSource,
@@ -15,6 +16,8 @@ import { humanizeCron, relativeTime } from '@/utils/cronHumanize'
 import DataSourceEditorDialog from './DataSourceEditorDialog.vue'
 import DataSourceSyncLogs from './DataSourceSyncLogs.vue'
 import DataSourceTypeIcon from './DataSourceTypeIcon.vue'
+import RepoWikiProgress from './RepoWikiProgress.vue'
+import DataSourceSyncError from './DataSourceSyncError.vue'
 import { useAuthStore } from '@/stores/auth'
 import { useAssistantDataChange } from '@/utils/assistantDataChange'
 
@@ -36,6 +39,8 @@ const logsVisible = ref(false)
 const logsDsId = ref('')
 const logsDsName = ref('')
 const pollTimer = ref<number | null>(null)
+const submittingSyncs = ref(new Set<string>())
+const cancellingSyncs = ref(new Set<string>())
 
 function stopPolling() {
   if (pollTimer.value !== null) {
@@ -62,7 +67,7 @@ async function loadList(silent = false) {
     }
     emit('count', dataSources.value.length)
 
-    const hasRunningSync = dataSources.value.some(ds => ds.latest_sync_log?.status === 'running')
+    const hasRunningSync = dataSources.value.some(isSyncRunning)
     if (hasRunningSync) {
       schedulePolling()
     } else {
@@ -70,6 +75,7 @@ async function loadList(silent = false) {
     }
   } catch (e: any) {
     console.error(e)
+    if (dataSources.value.some(isSyncRunning)) schedulePolling()
   } finally {
     if (!silent) loading.value = false
   }
@@ -102,12 +108,30 @@ async function removeDataSource(ds: DataSource) {
 }
 
 async function handleSync(ds: DataSource) {
+  if (isSyncRunning(ds)) return
+  submittingSyncs.value.add(ds.id)
   try {
     await triggerSync(ds.id)
     MessagePlugin.success(t('datasource.syncTriggered'))
     await loadList(true)
   } catch (e: any) {
     MessagePlugin.error(e?.message || e?.error || t('datasource.syncFailed'))
+  } finally {
+    submittingSyncs.value.delete(ds.id)
+  }
+}
+
+async function handleCancelSync(ds: DataSource) {
+  if (!hasRunningSync(ds) || cancellingSyncs.value.has(ds.id)) return
+  cancellingSyncs.value.add(ds.id)
+  try {
+    await cancelSync(ds.id)
+    MessagePlugin.success(t('datasource.cancelSyncSuccess'))
+    await loadList(true)
+  } catch (e: any) {
+    MessagePlugin.error(e?.message || e?.error || t('datasource.cancelSyncFailed'))
+  } finally {
+    cancellingSyncs.value.delete(ds.id)
   }
 }
 
@@ -147,11 +171,11 @@ function syncModeLabel(mode: string) {
 }
 
 function scheduleLabel(cron: string) {
-  return humanizeCron(cron, t)
+  return cron?.trim() ? humanizeCron(cron, t) : t('datasource.cardSync.manualOnly')
 }
 
 function lastSyncTime(ds: DataSource) {
-  return relativeTime(ds.last_sync_at, t)
+  return ds.last_sync_at ? relativeTime(ds.last_sync_at, t) : t('datasource.cardSync.noSuccess')
 }
 
 function lastSyncFullTime(ds: DataSource) {
@@ -173,12 +197,30 @@ function syncResultPills(ds: DataSource) {
 
 function lastSyncStatusLabel(ds: DataSource) {
   const log = ds.latest_sync_log
-  if (!log) return '--'
+  if (!log) return t('datasource.cardSync.notStarted')
   return t(`datasource.logStatus.${log.status}`)
 }
 
-function isSyncRunning(ds: DataSource) {
+function hasRunningSync(ds: DataSource) {
   return ds.latest_sync_log?.status === 'running'
+}
+function isSyncRunning(ds: DataSource) {
+  return submittingSyncs.value.has(ds.id) || hasRunningSync(ds)
+}
+function isCancellableRepoWikiSync(ds: DataSource) {
+  return ds.type === 'gitlab_wiki' && hasRunningSync(ds)
+}
+
+function displayStatus(ds: DataSource) {
+  return isSyncRunning(ds) ? 'running' : ds.status
+}
+
+function displayStatusLabel(ds: DataSource) {
+  return isSyncRunning(ds) ? t('datasource.logStatus.running') : statusLabel(ds.status)
+}
+
+function visibleSyncError(ds: DataSource) {
+  return isSyncRunning(ds) ? '' : ds.error_message
 }
 
 function onEditorSaved() {
@@ -210,13 +252,15 @@ onBeforeUnmount(stopPolling)
       </div>
 
       <div v-else-if="!loading" class="ds-grid">
-        <component
-          :is="canManageDataSource ? 'button' : 'div'"
+        <div
           v-for="ds in dataSources"
           :key="ds.id"
-          :type="canManageDataSource ? 'button' : undefined"
+          :role="canManageDataSource ? 'button' : undefined"
+          :tabindex="canManageDataSource ? 0 : undefined"
           :class="['ds-card', `ds-card--${ds.type}`, { 'ds-card--clickable': canManageDataSource }]"
           @click="canManageDataSource ? openEdit(ds) : undefined"
+          @keydown.enter.self="canManageDataSource ? openEdit(ds) : undefined"
+          @keydown.space.self.prevent="canManageDataSource ? openEdit(ds) : undefined"
         >
           <div class="ds-card__badge">
             <DataSourceTypeIcon :type="ds.type" variant="badge" />
@@ -225,6 +269,27 @@ onBeforeUnmount(stopPolling)
             <div class="ds-card__header">
               <h3 class="ds-card__title" :title="ds.name">{{ ds.name }}</h3>
               <div class="ds-card__actions" @click.stop>
+                <!-- Running a sync by hand is the primary action for a binding
+                     that has no schedule, so it gets its own button instead of
+                     living only inside the overflow menu. -->
+                <t-tooltip
+                  v-if="canManageDataSource"
+                  :content="isSyncRunning(ds) ? t('datasource.logStatus.running') : t('datasource.syncNow')"
+                >
+                  <t-button
+                    variant="text"
+                    shape="square"
+                    size="small"
+                    class="ds-card__action-btn"
+                    :disabled="isSyncRunning(ds)"
+                    :aria-label="t('datasource.syncNow')"
+                    @click.stop="handleSync(ds)"
+                  >
+                    <template #icon>
+                      <t-icon name="refresh" :class="{ 'ds-icon-spin': isSyncRunning(ds) }" />
+                    </template>
+                  </t-button>
+                </t-tooltip>
                 <t-dropdown trigger="click" :min-column-width="140" attach="body">
                   <t-button
                     variant="text"
@@ -247,6 +312,25 @@ onBeforeUnmount(stopPolling)
                       >
                         <t-icon name="refresh" :class="{ 'ds-icon-spin': isSyncRunning(ds) }" />
                         {{ isSyncRunning(ds) ? t('datasource.logStatus.running') : t('datasource.syncNow') }}
+                      </t-dropdown-item>
+                      <t-dropdown-item
+                        v-if="canManageDataSource && isCancellableRepoWikiSync(ds)"
+                        theme="error"
+                        class="ds-dropdown-cancel-item"
+                      >
+                        <t-popconfirm
+                          :content="t('datasource.cancelSyncConfirm')"
+                          :confirm-btn="{ content: t('datasource.cancelSync'), theme: 'danger' }"
+                          :cancel-btn="{ content: t('common.cancel') }"
+                          placement="left"
+                          attach="body"
+                          @confirm="handleCancelSync(ds)"
+                        >
+                          <span class="ds-dropdown-cancel-trigger" @click.stop>
+                            <t-icon name="stop-circle" />
+                            <span>{{ t('datasource.cancelSync') }}</span>
+                          </span>
+                        </t-popconfirm>
                       </t-dropdown-item>
                       <t-dropdown-item @click="openLogs(ds)">
                         <t-icon name="root-list" /> {{ t('datasource.logs') }}
@@ -290,38 +374,41 @@ onBeforeUnmount(stopPolling)
             <p class="ds-card__subtitle">
               {{ connectorLabel(ds.type) }} · {{ syncModeLabel(ds.sync_mode) }}
               <span class="ds-card__sep">·</span>
-              <span class="ds-card__status" :class="`ds-card__status--${ds.status}`">
+              <span class="ds-card__status" :class="`ds-card__status--${displayStatus(ds)}`">
                 <span class="ds-status-dot" aria-hidden="true" />
-                {{ statusLabel(ds.status) }}
+                {{ displayStatusLabel(ds) }}
               </span>
             </p>
-            <p class="ds-card__detail">
-              {{ scheduleLabel(ds.sync_schedule) }}
-              <span class="ds-card__sep">·</span>
-              <t-tooltip :content="lastSyncFullTime(ds)" :disabled="!lastSyncFullTime(ds)">
-                <span>{{ lastSyncTime(ds) || '--' }}</span>
-              </t-tooltip>
-              <template v-if="ds.latest_sync_log">
-                <span class="ds-card__sep">·</span>
-                <span
-                  class="ds-card__sync-result"
-                  :class="`ds-card__sync-result--${ds.latest_sync_log.status}`"
-                >
-                  {{ lastSyncStatusLabel(ds) }}
-                </span>
-                <span
-                  v-for="pill in syncResultPills(ds)"
-                  :key="pill.cls"
-                  class="ds-card__metric"
-                >{{ pill.text }}</span>
-              </template>
-            </p>
-            <div v-if="ds.error_message" class="ds-card__error">
-              <t-icon name="error-circle-filled" size="14px" />
-              <span>{{ ds.error_message }}</span>
-            </div>
+            <dl class="ds-card__detail">
+              <div class="ds-card__detail-row">
+                <dt>{{ t('datasource.cardSync.schedule') }}</dt>
+                <dd>{{ scheduleLabel(ds.sync_schedule) }}</dd>
+              </div>
+              <div class="ds-card__detail-row">
+                <dt>{{ t('datasource.cardSync.lastSuccess') }}</dt>
+                <dd>
+                  <t-tooltip :content="lastSyncFullTime(ds)" :disabled="!lastSyncFullTime(ds)">
+                    <span>{{ lastSyncTime(ds) }}</span>
+                  </t-tooltip>
+                </dd>
+              </div>
+              <div class="ds-card__detail-row">
+                <dt>{{ t('datasource.cardSync.currentStatus') }}</dt>
+                <dd>
+                  <span class="ds-card__sync-result" :class="`ds-card__sync-result--${ds.latest_sync_log?.status || 'idle'}`">
+                    {{ lastSyncStatusLabel(ds) }}
+                  </span>
+                  <span v-for="pill in syncResultPills(ds)" :key="pill.cls" class="ds-card__metric">{{ pill.text }}</span>
+                </dd>
+              </div>
+            </dl>
+            <RepoWikiProgress
+              v-if="ds.type === 'gitlab_wiki' && ds.latest_sync_log && (isSyncRunning(ds) || ds.latest_sync_log.result?.repo_wiki?.progress)"
+              :log="ds.latest_sync_log"
+            />
+            <DataSourceSyncError v-if="visibleSyncError(ds)" :error="visibleSyncError(ds)!" :log="ds.latest_sync_log" />
           </div>
-        </component>
+        </div>
 
         <button
           v-if="canManageDataSource"
@@ -386,12 +473,13 @@ onBeforeUnmount(stopPolling)
 
 .ds-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 12px;
+  align-items: start;
 
   .ds-card--add {
     width: 100%;
-    height: 100%;
+    min-height: 136px;
   }
 }
 
@@ -406,6 +494,7 @@ onBeforeUnmount(stopPolling)
   font: inherit;
   color: inherit;
   min-width: 0;
+  box-sizing: border-box;
 
   &--clickable {
     cursor: pointer;
@@ -525,7 +614,8 @@ onBeforeUnmount(stopPolling)
     align-items: center;
     gap: 4px;
 
-    &--active {
+    &--active,
+    &--running {
       color: var(--td-success-color);
     }
 
@@ -539,15 +629,30 @@ onBeforeUnmount(stopPolling)
   }
 
   &__detail {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin: 4px 0 0;
+    display: grid;
+    gap: 5px;
+    margin: 8px 0 0;
     font-size: var(--app-text-sm);
     line-height: 1.45;
     color: var(--td-text-color-placeholder);
     min-width: 0;
+  }
+
+  &__detail-row {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 8px;
+    align-items: baseline;
+    dt { font-weight: 400; }
+    dd {
+      margin: 0;
+      min-width: 0;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 8px;
+      color: var(--td-text-color-secondary);
+      overflow-wrap: anywhere;
+    }
   }
 
   &__sync-result {
@@ -580,20 +685,6 @@ onBeforeUnmount(stopPolling)
   &__sep {
     color: var(--td-text-color-disabled);
     user-select: none;
-  }
-
-  &__error {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    margin-top: 8px;
-    padding: 8px 10px;
-    border-radius: var(--app-radius-sm);
-    background: var(--td-error-color-1);
-    color: var(--td-error-color);
-    font-size: var(--app-text-sm);
-    line-height: 1.45;
-    text-align: left;
   }
 
   &__actions {
@@ -633,6 +724,12 @@ onBeforeUnmount(stopPolling)
   flex-shrink: 0;
 }
 
+.ds-card__actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
 .ds-icon-spin {
   animation: wk-spin 1s linear infinite;
 }
@@ -648,12 +745,19 @@ onBeforeUnmount(stopPolling)
   }
 }
 
-.ds-dropdown-delete-trigger {
+.ds-dropdown-delete-trigger,
+.ds-dropdown-cancel-trigger {
   display: inline-flex;
   align-items: center;
   gap: 8px;
   width: 100%;
   cursor: pointer;
   line-height: 22px;
+}
+:deep(.t-dropdown__item.ds-dropdown-cancel-item) {
+  .t-popup__reference {
+    display: block;
+    width: 100%;
+  }
 }
 </style>

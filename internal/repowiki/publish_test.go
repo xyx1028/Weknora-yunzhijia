@@ -20,8 +20,18 @@ type fakeWiki struct {
 	folders map[string]string
 	// failSlugs makes the write of a slug fail once, for the retry test.
 	failSlugs map[string]int
-	creates   int
-	updates   int
+	// writeErr replaces the generic failure, so a test can model a refusal
+	// the wiki raises on purpose.
+	writeErr error
+	creates  int
+	updates  int
+}
+
+func (f *fakeWiki) failure() error {
+	if f.writeErr != nil {
+		return f.writeErr
+	}
+	return errors.New("simulated write failure")
 }
 
 func newFakeWiki() *fakeWiki {
@@ -56,7 +66,7 @@ func (f *fakeWiki) GetPageBySlug(_ context.Context, _ string, slug string) (*typ
 func (f *fakeWiki) CreatePage(_ context.Context, page *types.WikiPage) (*types.WikiPage, error) {
 	if f.failSlugs[page.Slug] > 0 {
 		f.failSlugs[page.Slug]--
-		return nil, errors.New("simulated write failure")
+		return nil, f.failure()
 	}
 	if _, exists := f.pages[page.Slug]; exists {
 		return nil, errors.New("duplicate slug " + page.Slug)
@@ -80,7 +90,7 @@ func (f *fakeWiki) UpdatePage(ctx context.Context, page *types.WikiPage) (*types
 	}
 	if f.failSlugs[page.Slug] > 0 {
 		f.failSlugs[page.Slug]--
-		return nil, errors.New("simulated write failure")
+		return nil, f.failure()
 	}
 	stored := *page
 	stored.Version = existing.Version
@@ -347,5 +357,67 @@ func TestPublishRejectsEmptyArtifacts(t *testing.T) {
 	req := testRequest(&Artifacts{})
 	if _, err := Publish(context.Background(), wiki, req); !errors.Is(err, ErrNoPages) {
 		t.Fatalf("expected ErrNoPages, got %v", err)
+	}
+}
+
+func TestPublishRefusesCollidingPageAddresses(t *testing.T) {
+	// "modules/a/b.md" and "modules/a-b.md" slugify to one address: publishing
+	// both would store one page carrying the second body.
+	artifacts := &Artifacts{Pages: []Page{
+		{RelPath: OverviewFile, Title: "概览", Content: "# 概览"},
+		{RelPath: "modules/a/b.md", Title: "A·B", Content: "# A·B"},
+		{RelPath: "modules/a-b.md", Title: "A-B", Content: "# A-B"},
+	}}
+	wiki := newFakeWiki()
+	_, err := Publish(context.Background(), wiki, testRequest(artifacts))
+	if !errors.Is(err, ErrSlugCollision) {
+		t.Fatalf("Publish error = %v, want ErrSlugCollision", err)
+	}
+	if len(wiki.pages) != 0 {
+		t.Fatalf("a refused pass wrote %d page(s)", len(wiki.pages))
+	}
+}
+
+func TestPublishRecordsRefusedWriteAsConflict(t *testing.T) {
+	ctx := context.Background()
+	wiki := newFakeWiki()
+	req := testRequest(testArtifacts())
+	if _, err := Publish(ctx, wiki, req); err != nil {
+		t.Fatalf("first publish: %v", err)
+	}
+
+	// The wiki refuses the next body on purpose and keeps its stored page.
+	refused := errors.New("wiki page write dropped table rows")
+	slug := PageSlug(req.DataSourceID, "modules/scheduler.md")
+	wiki.failSlugs[slug] = 5
+	next := testArtifacts()
+	next.Pages[1].Content = "# 任务调度\n\n改写后的正文。"
+	req = testRequest(next)
+	req.KeepsStoredPage = func(err error) bool { return strings.Contains(err.Error(), "dropped table rows") }
+	wiki.writeErr = refused
+
+	outcome, err := Publish(ctx, wiki, req)
+	if err != nil {
+		t.Fatalf("second publish: %v", err)
+	}
+	if len(outcome.Pending) != 0 {
+		t.Fatalf("a refused write was queued for retry: %v", outcome.Pending)
+	}
+	if len(outcome.Conflicts) != 1 || outcome.Conflicts[0] != slug {
+		t.Fatalf("conflicts = %v, want [%s]", outcome.Conflicts, slug)
+	}
+	if len(outcome.Errors) != 1 || outcome.Errors[0].Code != "repo_wiki_page_write_refused" {
+		t.Fatalf("errors = %+v, want one repo_wiki_page_write_refused sample", outcome.Errors)
+	}
+}
+
+func TestPageSlugSeparatesPathsWithoutSlugSafeCharacters(t *testing.T) {
+	first := PageSlug("ds-1", "модули/планировщик.md")
+	second := PageSlug("ds-1", "модули/хранилище.md")
+	if first == second {
+		t.Fatalf("both paths map to %q", first)
+	}
+	if first != PageSlug("ds-1", "модули/планировщик.md") {
+		t.Fatal("slug is not stable for one path")
 	}
 }

@@ -77,6 +77,24 @@
         </div>
       </div>
 
+      <div v-if="wikiEnabled" class="setting-row">
+        <div class="setting-info">
+          <label>{{ $t('knowledgeEditor.models.repoWikiModelLabel') }}</label>
+          <p class="desc">{{ $t('knowledgeEditor.models.repoWikiModelDesc') }}</p>
+        </div>
+        <div class="setting-control">
+          <ModelSelector
+            model-type="KnowledgeQA"
+            :selected-model-id="config.repoWikiModelId"
+            :all-models="allModels"
+            clearable
+            @update:selected-model-id="handleRepoWikiModelChange"
+            @add-model="handleAddModel('knowledgeqa')"
+            :placeholder="$t('knowledgeEditor.models.repoWikiModelPlaceholder')"
+          />
+        </div>
+      </div>
+
     </div>
   </div>
 </template>
@@ -92,6 +110,7 @@ interface ModelConfig {
   embeddingModelId?: string
   vllmModelId?: string
   wikiSynthesisModelId?: string
+  repoWikiModelId?: string
 }
 
 interface Props {
@@ -133,6 +152,10 @@ const handleWikiModelChange = (modelId: string) => {
     ...props.config,
     wikiSynthesisModelId: modelId
   })
+}
+
+const handleRepoWikiModelChange = (modelId: string) => {
+  emit('update:config', { ...props.config, repoWikiModelId: modelId })
 }
 
 const handleAddModel = (subSection: string) => {

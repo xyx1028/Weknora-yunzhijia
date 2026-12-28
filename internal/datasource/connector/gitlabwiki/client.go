@@ -3,8 +3,10 @@ package gitlabwiki
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -79,6 +81,28 @@ func (c *client) instanceURL() string {
 }
 
 func (c *client) get(ctx context.Context, endpoint string, query url.Values, out interface{}) error {
+	// Metadata GETs are safe to replay when the peer closes a connection or
+	// a transient network timeout occurs. Never retry an API/configuration
+	// error (especially authentication failures), or a canceled caller.
+	for attempt := 0; ; attempt++ {
+		err := c.getOnce(ctx, endpoint, query, out)
+		var networkErr net.Error
+		transient := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+			(errors.As(err, &networkErr) && networkErr.Timeout())
+		if err == nil || !transient || attempt == 2 || ctx.Err() != nil {
+			return err
+		}
+		timer := time.NewTimer(time.Duration(attempt+1) * 250 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
+}
+
+func (c *client) getOnce(ctx context.Context, endpoint string, query url.Values, out interface{}) error {
 	target := c.baseURL + endpoint
 	if len(query) > 0 {
 		target += "?" + query.Encode()

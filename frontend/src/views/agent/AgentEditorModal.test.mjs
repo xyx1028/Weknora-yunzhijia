@@ -61,6 +61,13 @@ test('shows a post-create hint after the first successful save', () => {
   assert.match(source, /agent\.editor\.postCreateHint\.title/)
 })
 
+test('stale deleted knowledge-base references stay removable in the agent editor', () => {
+  assert.match(source, /const missingKbOptions = computed\(\(\) => \{[\s\S]*?filter\(\(id: string\) => !availableIds\.has\(id\)\)/)
+  assert.match(source, /<t-option-group v-if="missingKbOptions\.length"\s*:label="\$t\('agent\.editor\.removedKnowledgeBases'\)"/)
+  assert.match(source, /:value="kb\.value"\s*:label="kb\.label"/)
+  assert.match(source, /removedKnowledgeBaseOption/)
+})
+
 // Locate a settings row by the i18n key of its label and return the attributes
 // that sit before class="setting-row" — i.e. whatever v-if guards that row.
 // Anchoring on the label keeps these assertions stable across reformatting.
