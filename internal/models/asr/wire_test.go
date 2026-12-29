@@ -77,6 +77,24 @@ func upstream(t *testing.T) (string, *form, *atomic.Int32) {
 	return server.URL, got, calls
 }
 
+func TestLocalOllamaTranscription(t *testing.T) {
+	base, got, calls := upstream(t)
+	for _, suffix := range []string{"", "/", "/v1/"} {
+		t.Setenv("OLLAMA_BASE_URL", base+suffix)
+		model := &types.Model{Name: "gemma4:e2b", Source: types.ModelSourceLocal}
+		model.Parameters.Provider = "generic"
+		client, err := NewASR(ConfigFromModel(model))
+		require.NoError(t, err)
+		result, err := client.Transcribe(WithLanguage(context.Background(), "zh"), []byte("RIFF"), "voice.wav")
+		require.NoError(t, err)
+		assert.Contains(t, result.Text, "hello")
+		assert.Equal(t, "/v1/audio/transcriptions", got.path)
+		assert.Equal(t, map[string]string{"model": "gemma4:e2b", "language": "zh"}, got.fields)
+		assert.Equal(t, "voice.wav", got.fileName)
+	}
+	assert.EqualValues(t, 3, calls.Load())
+}
+
 // TestTranscriptionWireFormatPerVendor pins the form each ASR vendor is sent.
 // response_format appears only where the vendor documents it for that model:
 // the pre-catalog client sent verbose_json to every one of them, which
@@ -342,6 +360,16 @@ func TestEmptyAudioIsAnError(t *testing.T) {
 	_, err = a.Transcribe(context.Background(), nil, "a.wav")
 	assert.Error(t, err)
 	assert.Zero(t, calls.Load())
+}
+
+func TestLocalOllamaRespectsAddressValidation(t *testing.T) {
+	t.Setenv("OLLAMA_BASE_URL", "http://169.254.169.254/")
+	t.Setenv("SSRF_WHITELIST", "")
+	t.Setenv("SSRF_WHITELIST_EXTRA", "")
+	secutils.ResetSSRFWhitelistForTest()
+	t.Cleanup(secutils.ResetSSRFWhitelistForTest)
+	_, err := NewASR(&Config{Source: types.ModelSourceLocal, ModelName: "gemma4:e2b"})
+	require.ErrorContains(t, err, "SSRF")
 }
 
 func TestInternalBaseURLIsRefused(t *testing.T) {

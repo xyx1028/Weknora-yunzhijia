@@ -27,15 +27,18 @@ type OllamaService struct {
 	isOptional  bool // Added: marks if Ollama service is optional
 }
 
+// BaseURL returns the server used for both native and OpenAI-compatible Ollama APIs.
+func BaseURL() string {
+	if address := os.Getenv("OLLAMA_BASE_URL"); address != "" {
+		return address
+	}
+	return "http://localhost:11434"
+}
+
 // GetOllamaService gets Ollama service instance (singleton pattern)
 func GetOllamaService() (*OllamaService, error) {
-	// Get Ollama base URL from environment variable, if not set use provided baseURL or default value
-	logger.GetLogger(context.Background()).Infof("Ollama base URL: %s", os.Getenv("OLLAMA_BASE_URL"))
-	baseURL := "http://localhost:11434"
-	envURL := os.Getenv("OLLAMA_BASE_URL")
-	if envURL != "" {
-		baseURL = envURL
-	}
+	baseURL := BaseURL()
+	logger.GetLogger(context.Background()).Infof("Ollama base URL: %s", baseURL)
 
 	// Create URL object
 	parsedURL, err := url.Parse(baseURL)

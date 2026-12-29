@@ -14,6 +14,7 @@ import (
 	"github.com/Tencent/WeKnora/internal/models/api/openaitranscriptions"
 	"github.com/Tencent/WeKnora/internal/models/providers"
 	modelruntime "github.com/Tencent/WeKnora/internal/models/runtime"
+	"github.com/Tencent/WeKnora/internal/models/utils/ollama"
 	"github.com/Tencent/WeKnora/internal/types"
 )
 
@@ -33,6 +34,17 @@ func newASR(config *Config) (ASR, error) {
 	}
 	if strings.TrimSpace(config.ModelName) == "" {
 		return nil, fmt.Errorf("model name is required")
+	}
+	// Local rows store only the model name. Ollama serves transcription
+	// through its OpenAI-compatible API on the configured Ollama server.
+	if config.Source == types.ModelSourceLocal && strings.TrimSpace(config.BaseURL) == "" {
+		base := strings.TrimRight(ollama.BaseURL(), "/")
+		config = &Config{
+			ModelID:   config.ModelID,
+			ModelName: config.ModelName,
+			Provider:  providers.GenericID,
+			BaseURL:   strings.TrimSuffix(base, "/v1") + "/v1",
+		}
 	}
 	resolved, err := modelruntime.Resolve(modelruntime.Ref{
 		Provider:  config.Provider,
